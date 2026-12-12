@@ -1,0 +1,2 @@
+# The ComfyUI side needs nothing beyond ComfyUI itself.
+# The worker installs its own packages into its own venv: see install.sh.

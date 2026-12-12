@@ -1,0 +1,150 @@
+# ComfyUI-RulZ-casual_exo2ego
+
+ComfyUI nodes that turn a third-person video into the first-person video of a person in it. They wrap
+[Casual Exo2Ego](https://github.com/ShihMengLi/casual_exo2ego) (MIT) by Meng-Li Shih, Yu-Hsuan Yeh, Yu-Lun Liu
+and Brian Curless. The upstream code runs unchanged, apart from one small patch, in its own Python venv. The
+nodes start it as worker processes, so none of its dependencies touch your ComfyUI environment.
+
+Status: the `bf16` profile is upstream's own pipeline. The `quantized` profile is new here and **not yet
+verified end to end on a GPU**, and running on a 16 GB card (with `cpu_offload` and `blocks_to_swap`) is also
+**unverified**. Treat the first runs as a test.
+
+## Requirements
+
+- Linux or WSL2 (upstream uses `fcntl`; it does not run on Windows directly). x86_64, Python 3.12, git.
+- An NVIDIA GPU with CUDA 12.8 drivers. Upstream was only tested on an 80 GB H200.
+- The `quantized` profile (INT8 base model, NVFP4 text encoder) is meant to fit 16 GB cards with CPU offload.
+  Expect to need a lot of system RAM. Rough free-RAM estimates the nodes check before they start:
+
+  | Step | quantized | bf16 |
+  | --- | --- | --- |
+  | detect people | 10 GB | 10 GB |
+  | prepare guides | 24 GB | 64 GB |
+  | generate | 30 GB | 50 GB |
+
+  These are estimates, not measurements. VRAM is not checked. Turn on `skip_ram_check` to run anyway.
+- About 113 GB of disk for the bf16 files, less for the quantized ones, plus the venv (several GB).
+
+## Install
+
+Put this folder in `ComfyUI/custom_nodes/`, then in a Linux or WSL shell:
+
+```bash
+cd ComfyUI/custom_nodes/ComfyUI-RulZ-casual_exo2ego
+bash install.sh                       # --comfyui DIR and --home DIR are optional
+```
+
+`install.sh` is safe to run again. It clones upstream at the pinned commit into `~/casual_exo2ego/upstream`,
+applies `patches/profile.patch`, creates `~/casual_exo2ego/venv` with upstream's own install (torch 2.10.0 for
+CUDA 12.8, then `requirements.txt`), creates `ComfyUI/models/casual_exo2ego/`, links the quantized and bf16 H3
+files from `models/diffusion_models` and `models/text_encoders` when they are there (it never replaces a file), points
+upstream's `weights/` at the models folder, and prints which model files are still missing and where to get them.
+It does not use sudo.
+
+To install somewhere else, pass `--home DIR` and start ComfyUI with `EXO2EGO_HOME=DIR`.
+
+## Model files
+
+Everything goes under `ComfyUI/models/casual_exo2ego/`, in the same layout as upstream's `weights/` folder.
+Check the [MiniMax H3 licence](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) before downloading the H3 files and
+the adapter.
+
+| Path under `models/casual_exo2ego/` | Needed for | Source |
+| --- | --- | --- |
+| `body/sam3/sam3.pt` | all | [facebook/sam3](https://huggingface.co/facebook/sam3). **Gated**: request access with your own account. |
+| `body/sam-3d-body-dinov3/model.ckpt`, `model_config.yaml`, `assets/mhr_model.pt` | all | [facebook/sam-3d-body-dinov3](https://huggingface.co/facebook/sam-3d-body-dinov3). **Gated**: request access with your own account. |
+| `body-models/smplx/SMPLX_NEUTRAL.npz` | all | [SMPL-X downloads](https://smpl-x.is.tue.mpg.de/). **Gated**: register and accept the licence. |
+| `body-models/smplx_vert_segmentation.json` | all | Tracked in upstream; `install.sh` copies it. |
+| `body/moge-2-vitl-normal/model.pt` | all | [Ruicheng/moge-2-vitl-normal](https://huggingface.co/Ruicheng/moge-2-vitl-normal) |
+| `pi3x/config.json`, `pi3x/model.safetensors` | all | [yyfz233/Pi3X](https://huggingface.co/yyfz233/Pi3X) |
+| `ego_adapter.safetensors` | all | [MLShih/casual_exo2ego](https://huggingface.co/MLShih/casual_exo2ego/resolve/main/weights/ego_adapter.safetensors) (MiniMax H3 licence) |
+| `h3/minimax_h3_video_vae_fp16.safetensors` | all | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) (`vae/`) |
+| `h3/minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors` | all | [drbaph/MiniMax-H3-Turbo-Lora-ComfyUI](https://huggingface.co/drbaph/MiniMax-H3-Turbo-Lora-ComfyUI) (`experimental/`) |
+| `h3/minimax_h3_ref2va_pruned_int8_convrot.safetensors` | quantized | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) (`diffusion_models/`) |
+| `h3/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` | quantized | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) (`text_encoders/`) |
+| `h3/minimax_h3_ref2va_pruned_bf16.safetensors` | bf16 | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) (`diffusion_models/`) |
+| `h3/qwen3vl_32b_minimax_h3_bf16.safetensors` | bf16 | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) (`text_encoders/`) |
+
+Three of these are gated and need your own account: SAM 3, SAM 3D Body and SMPL-X. Nothing in this pack
+downloads them for you. If the quantized or bf16 H3 files already sit in `models/diffusion_models` and
+`models/text_encoders`, `install.sh` links them into `h3/`.
+
+## Nodes
+
+All nodes are in the category `RulZ/Exo2Ego`. The example workflow is in `example_workflows/casual_exo2ego.json`.
+
+**Exo2Ego detect people**: finds up to three people and tracks them with SAM 3.
+- Inputs: `video`, `free_comfy_vram` (unload ComfyUI's models first, default on), `skip_ram_check`.
+- Outputs: `people_preview` (the first frame with each person's box and a "Person N" label), `clip`, `info`.
+- The original file bytes are stored under `jobs/<sha256 prefix>/clip.mp4`. Clips over 1920 px on the long side
+  are resized once, as upstream's demo does. There is no frame cap here; a clip needs at least 22 frames.
+  Detection and tracking are cached per clip.
+
+**Exo2Ego prepare guides**: reconstructs the chosen person and the scene and renders the guide videos.
+- Inputs: `clip`, `person_id` (1 to 3), `start_frame`, `frames` (`auto`, 22, 39, 56, 73, 90 or 107), `profile`
+  (`quantized` default, or `bf16`), `cpu_offload` (default on), `free_comfy_vram`, `skip_ram_check`.
+- Outputs: `prepared`, and the guide videos as image batches: `prior`, `body`, `lattice`, `camera_frustum`.
+
+**Exo2Ego generate**: runs the denoising.
+- Inputs: `prepared` (carries the profile), `steps` (default 50), `seed` (default 42), `cpu_offload`,
+  `blocks_to_swap`, `free_comfy_vram`, `skip_ram_check`.
+- `blocks_to_swap` (0 to 48, default 0) is how many of the 50 H3 blocks are kept in RAM when `cpu_offload` is on.
+  0 means upstream's own value, 26. More blocks use less VRAM and run slower; for a 16 GB card try 40 or more.
+  It is passed to the worker as `EXO2EGO_BLOCKS_TO_SWAP`, which the patch reads.
+- Outputs: `video` (upstream's `generated.mp4` as a VIDEO, so its frame timing is kept), `frames`, `fps`.
+
+Two ComfyUI servers can share one install (one worker home). Each clip folder has a lock: detection takes it
+exclusively, preparation holds it shared while it reads the tracking cache, and generation holds upstream's
+own lock on the prepared folder. A second run on the same clip waits and says so in the console. Two runs
+still compete for the same GPU and RAM, so run one at a time per GPU.
+
+Typical use: queue the workflow once, look at the preview, set `person_id`, queue again. Detection is cached,
+so the second run starts at the guides. Cancelling in ComfyUI stops the worker and everything it started.
+
+## Profiles
+
+- `bf16`: upstream as released (BF16 base model and Qwen3-VL encoder). Same behaviour as the unpatched code.
+- `quantized`: the INT8 ConvRot pruned base model and the NVFP4/AWQ Qwen3-VL encoder. Everything else is
+  unchanged. Verified here so far: imports, file selection and the offline tests. **Not verified**: a full
+  generation, speed, VRAM use and output quality against bf16.
+
+The profile is set with the environment variable `EXO2EGO_PROFILE`, which the nodes pass to the worker.
+Upstream's stage receipts do not record the profile, so each profile gets its own data folder.
+
+## The patch
+
+`patches/profile.patch` changes four files of upstream's `src/casual_exo2ego/` and nothing else:
+`common.py` (the `profile()` and `swap_blocks()` helpers and the model file names), `inference.py` (loads the base model as INT8 in
+`quantized`, and takes the number of swapped blocks from `EXO2EGO_BLOCKS_TO_SWAP`, default 26 as upstream), `stages.py` (loads the text encoder as NVFP4/AWQ in `quantized`) and `dmd_rgb_only.py` (keeps the
+DMD adapter in bfloat16 instead of casting it to the int8 weight type, which would have broken it silently).
+With `EXO2EGO_PROFILE` unset or `bf16` the code behaves as before.
+
+## Where files go
+
+Under the worker home (`~/casual_exo2ego` or `$EXO2EGO_HOME`):
+
+- `upstream/`: the patched clone. `venv/`: the worker's Python. `scratch/`: caches and temporary files.
+- `jobs/<clip id>/clip.mp4`, `selection.json`, `tracking.*`: one folder per input clip.
+- `jobs/<clip id>/data_p<person>_s<start>_f<frames>_<profile>_t<tracking id>/clip/`: the prepared guides and stage logs.
+- `jobs/<clip id>/out_<data folder>_s<steps>_seed<seed>_off<0|1>/clip/`: `generated.mp4`, `generated.safetensors`, `result.json`.
+
+Delete a folder under `jobs/` to free space. The nodes follow the newest stage log in the data folder and
+show its progress in the ComfyUI progress bar and the console.
+
+## Tests
+
+```bash
+python -m pytest tests -q
+```
+
+The tests are offline: they stub ComfyUI and need no GPU.
+
+## Credit and licences
+
+- Casual Exo2Ego: Meng-Li Shih, Yu-Hsuan Yeh, Yu-Lun Liu, Brian Curless. *Casual Exo2Ego: From Third-Person
+  Recordings to First-Person Videos.* [arXiv:2612.16424](https://arxiv.org/abs/2612.16424),
+  [project page](https://casual-exo2ego.github.io/). Cite the paper when you use results from this pack.
+- Upstream code is under the MIT licence. The ego-view adapter is under the
+  [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE). Other models
+  and code keep their own terms; see upstream's `licenses/` folder (`THIRD_PARTY.md`, `DATASET_LICENSES.md`).
+- The patch and the nodes in this pack are MIT licensed.
