@@ -1,0 +1,16 @@
+[project]
+name = "ComfyUI-RulZ-casual_exo2ego"
+version = "0.1.0"
+description = "First-person video from a third-person clip: ComfyUI nodes around ShihMengLi/casual_exo2ego, run in its own venv."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/speedyrulz/ComfyUI-RulZ-casual_exo2ego"
+
+[tool.comfy]
+PublisherId = "speedyrulz"
+DisplayName = "RulZ casual Exo2Ego"
+Icon = ""

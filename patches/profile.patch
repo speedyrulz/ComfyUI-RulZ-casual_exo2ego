@@ -1,0 +1,108 @@
+diff --git a/src/casual_exo2ego/common.py b/src/casual_exo2ego/common.py
+index 2dec85c..cde7ea7 100644
+--- a/src/casual_exo2ego/common.py
++++ b/src/casual_exo2ego/common.py
+@@ -78,11 +78,36 @@ def source_playback_timing(path, start, count):
+             raise ValueError('Source frame timestamps must increase throughout the selected window')
+         return dict(time_base=str(stream.time_base), durations=durations)
+ 
++PROFILES = ('bf16', 'quantized')
++
++def profile():
++    """Model profile from EXO2EGO_PROFILE: 'bf16' (default, unchanged upstream behaviour) or 'quantized'."""
++    value = os.environ.get('EXO2EGO_PROFILE') or 'bf16'
++    if value not in PROFILES:
++        raise ValueError(f'EXO2EGO_PROFILE must be one of {PROFILES}, not {value!r}')
++    return value
++
++def swap_blocks():
++    """H3 blocks swapped to RAM with cpu_offload: EXO2EGO_BLOCKS_TO_SWAP (0 to 48); unset or empty keeps upstream's 26."""
++    value = os.environ.get('EXO2EGO_BLOCKS_TO_SWAP') or ''
++    if not value:
++        return 26
++    try:
++        count = int(value)
++    except ValueError:
++        count = -1
++    if not 0 <= count <= 48:
++        raise ValueError(f'EXO2EGO_BLOCKS_TO_SWAP must be an integer from 0 to 48, not {value!r}')
++    return count
++
+ def model(name):
+     names = {'base':'minimax_h3_ref2va_pruned_bf16.safetensors',
+              'vae':'minimax_h3_video_vae_fp16.safetensors',
+              'dmd':'minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors',
+              'qwen':'qwen3vl_32b_minimax_h3_bf16.safetensors'}
++    if profile() == 'quantized':
++        names.update(base='minimax_h3_ref2va_pruned_int8_convrot.safetensors',
++                     qwen='qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors')
+     return WEIGHTS/'h3'/names[name]
+ 
+ def code_identity():
+diff --git a/src/casual_exo2ego/dmd_rgb_only.py b/src/casual_exo2ego/dmd_rgb_only.py
+index 674fd73..bc78947 100644
+--- a/src/casual_exo2ego/dmd_rgb_only.py
++++ b/src/casual_exo2ego/dmd_rgb_only.py
+@@ -52,9 +52,11 @@ class RGBOnlyDMD:
+             modulation = bool(re.fullmatch(r"(?:blocks\.\d+|final_layer)\.adaln_proj\.linear", path))
+             if not modulation and not re.fullmatch(r"blocks\.\d+\.(?:attn\.(?:qkv_proj|out_proj)|mlp\.(?:fc1|fc2))", path):
+                 raise ValueError(f"Unsupported RGB-only DMD projection: {path}")
++            # INT8 ConvRot base layers keep nn.Linear but hold int8 weights; casting DMD to int8 would truncate it.
++            dtype = module.weight.dtype if module.weight.dtype.is_floating_point else torch.bfloat16
+             self.projections[path] = dict(module=module,
+-                                          down=down.to(device=device, dtype=module.weight.dtype),
+-                                          up=up.to(device=device, dtype=module.weight.dtype),
++                                          down=down.to(device=device, dtype=dtype),
++                                          up=up.to(device=device, dtype=dtype),
+                                           scale=float(alpha) / down.shape[0], bias=None, modulation=modulation)
+         if consumed != set(converted):
+             raise ValueError(f"Unconsumed DMD tensors: {sorted(set(converted) - consumed)}")
+diff --git a/src/casual_exo2ego/inference.py b/src/casual_exo2ego/inference.py
+index 102651c..db0847d 100644
+--- a/src/casual_exo2ego/inference.py
++++ b/src/casual_exo2ego/inference.py
+@@ -11,7 +11,7 @@ import gc
+ import time
+ 
+ from .offload import add_cpu_offload_argument, resolve_cpu_offload
+-from .common import RENDER_VIDEOS, REUSE_CLI_RESULTS, ROOT, WEIGHTS, read, write, sha, resolve, digest, model, code_identity, source_playback_timing, matches_identity, video_output_directory
++from .common import RENDER_VIDEOS, REUSE_CLI_RESULTS, ROOT, WEIGHTS, read, write, sha, resolve, digest, model, profile, swap_blocks, code_identity, source_playback_timing, matches_identity, video_output_directory
+ 
+ def conditioning(item,root):
+     import torch
+@@ -194,10 +194,11 @@ def generate(manifest,output_root,steps=50,seed=42,replay=False,*,cpu_offload=No
+                   f'refiner {preset["token_refiner_dmd_multiplier"]})', flush=True)
+             load_options = dict(loading_device=device)
+             if cpu_offload:
+-                blocks_to_swap = 26
++                blocks_to_swap = swap_blocks()
+                 load_options = dict(loading_device='cpu', target_device=device, blocks_to_swap=blocks_to_swap,
+                                     block_swap_h2d_only=True)
+-            transformer = load_transformer(model('base'), mode='ref2va', attention_mode='torch', **load_options)
++            transformer = load_transformer(model('base'), mode='ref2va', attention_mode='torch',
++                                           int8_convrot=profile() == 'quantized', **load_options)
+             transformer.requires_grad_(False).eval()
+             if cpu_offload:
+                 from musubi_tuner.modules.custom_offloading_utils import BlockSwapConfig
+diff --git a/src/casual_exo2ego/stages.py b/src/casual_exo2ego/stages.py
+index 5fd498d..f75bf90 100644
+--- a/src/casual_exo2ego/stages.py
++++ b/src/casual_exo2ego/stages.py
+@@ -6,7 +6,7 @@ import json
+ import shutil
+ from contextlib import ExitStack
+ 
+-from .common import ROOT, ENGINE, WEIGHTS, read, write, sha, resolve, model, source_playback_timing
++from .common import ROOT, ENGINE, WEIGHTS, read, write, sha, resolve, model, profile, source_playback_timing
+ 
+ from .offload import add_cpu_offload_argument, resolve_cpu_offload
+ from .resolution import output_dimensions
+@@ -232,7 +232,7 @@ def qwen(folder, *, cpu_offload=None):
+     if resolve_cpu_offload(cpu_offload, preset):
+         streaming = dict(blocks_to_stream=28, stream_ring_size=2)
+         print('Qwen CPU offload enabled (28 blocks)', flush=True)
+-    proc,net=load_text_conditioner(model('qwen'),assets,device='cuda:0',dtype=torch.bfloat16,quantization='none',**streaming)
++    proc,net=load_text_conditioner(model('qwen'),assets,device='cuda:0',dtype=torch.bfloat16,quantization='nvfp4_awq' if profile()=='quantized' else 'none',**streaming)
+     encoder=MiniMaxH3ConditioningEncoder(proc,net,torch.bfloat16,'ref2va',text_visual_max_pixels=0)
+     w,h=c['source']['width'],c['source']['height'];size=tuple(max(32,round(d*512/min(w,h)/32)*32) for d in (w,h))
+     pixels=decode_video(folder/'renders/exo.mp4',size)
