@@ -320,7 +320,7 @@ def terminate_group(proc, grace=KILL_GRACE_SECONDS, kill_wait=5.0):
 
 
 def run_process(cmd, env, cwd, *, prefix='[exo2ego] ', on_line=None, interrupted=None, log_follower=None,
-                poll_seconds=0.25, grace=KILL_GRACE_SECONDS, echo=True):
+                poll_seconds=0.25, grace=KILL_GRACE_SECONDS, echo=True, drain_seconds=2.0):
     """Run cmd, streaming its output. Returns (returncode, output lines).
 
     interrupted() is polled; when it returns True the whole process group is terminated and
@@ -336,8 +336,11 @@ def run_process(cmd, env, cwd, *, prefix='[exo2ego] ', on_line=None, interrupted
     q = queue.Queue()
 
     def pump():
-        for raw in proc.stdout:
-            q.put(raw.rstrip('\r\n'))
+        try:
+            for raw in proc.stdout:
+                q.put(raw.rstrip('\r\n'))
+        except (OSError, ValueError):  # the pipe was closed under us after the worker exited
+            pass
         q.put(None)
 
     reader = threading.Thread(target=pump, daemon=True)
@@ -350,8 +353,15 @@ def run_process(cmd, env, cwd, *, prefix='[exo2ego] ', on_line=None, interrupted
             on_line(line, source)
 
     done = False
+    exited_at = None
     try:
         while not done:
+            if proc.poll() is not None:
+                # A descendant may have inherited our pipe and keep it open: after the worker has exited, read
+                # what is queued for a short while and stop waiting for EOF.
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at > drain_seconds:
+                    break
             if interrupted is not None and interrupted():
                 terminate_group(proc, grace)
                 raise Interrupted()
@@ -374,7 +384,14 @@ def run_process(cmd, env, cwd, *, prefix='[exo2ego] ', on_line=None, interrupted
                 for line in log_follower.poll():
                     handle(line, 'log')
         proc.wait()
-        reader.join(2)
+        while True:  # whatever was queued when we stopped reading
+            try:
+                item = q.get_nowait()
+            except queue.Empty:
+                break
+            if item:
+                lines.append(item)
+                handle(item, 'stdout')
         if log_follower is not None:
             for line in log_follower.poll():
                 handle(line, 'log')
@@ -387,6 +404,10 @@ def run_process(cmd, env, cwd, *, prefix='[exo2ego] ', on_line=None, interrupted
         # stage running on the GPU: end the whole group whatever way the worker finished.
         if IS_POSIX and group_alive(proc.pid):
             terminate_group(proc, grace)
+        try:
+            proc.stdout.close()
+        except (OSError, ValueError):
+            pass
     return proc.returncode, lines
 
 

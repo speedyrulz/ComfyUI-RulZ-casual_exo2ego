@@ -52,16 +52,22 @@ def choose_frames(total, start, frames):
     return frames
 
 
-def data_root_name(person, start, frames, profile, masks8):
+def tracking_id(tracking_json_sha256, tracking_npz_sha256):
+    """12 hex characters identifying the tracking cache: upstream's sample.json stores the sha256 of both files."""
+    import hashlib
+    return hashlib.sha256((tracking_json_sha256 + tracking_npz_sha256).encode('ascii')).hexdigest()[:12]
+
+
+def data_root_name(person, start, frames, profile, tid):
     """Folder name for one preparation. Upstream refuses to reuse a root whose selection changed (its sample.json
     stores the tracking-cache hashes) and its stage receipts do not record the model profile, so every parameter
-    that matters is in the name, including the first 8 hex characters of the tracking masks' sha256."""
+    that matters is in the name, including a 12 hex character id of both tracking cache files."""
     if profile not in PROFILES:
         raise ValueError(f'Unknown profile {profile!r}')
-    masks8 = str(masks8)
-    if len(masks8) != 8 or any(c not in '0123456789abcdef' for c in masks8):
-        raise ValueError(f'Expected 8 hex characters of the tracking masks hash, got {masks8!r}')
-    return f'data_p{int(person)}_s{int(start)}_f{int(frames)}_{profile}_t{masks8}'
+    tid = str(tid)
+    if len(tid) != 12 or any(c not in '0123456789abcdef' for c in tid):
+        raise ValueError(f'Expected a 12 hex character tracking id, got {tid!r}')
+    return f'data_p{int(person)}_s{int(start)}_f{int(frames)}_{profile}_t{tid}'
 
 
 def output_name(data_root, steps, seed, cpu_offload):

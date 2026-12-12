@@ -144,10 +144,14 @@ def cached_detection(folder, implementation, settings_fn=None, checkpoint_fn=Non
 
 
 @contextmanager
-def job_lock(folder, shared_lock=False, message='Waiting for another run on this clip...'):
-    """flock on <folder>/.lock: exclusive for detection, shared for readers of the tracking cache."""
+def job_lock(folder, shared_lock=False, message='Waiting for another run on this clip...', name='.lock'):
+    """flock on <folder>/<name>: exclusive for writers, shared for readers.
+
+    Lock order, always: the job lock (<job>/.lock) first, then the data-root lock (<job>/<data_root>.lock), then
+    upstream's own preparation_lock inside the prepared folder.
+    """
     import fcntl
-    path = Path(folder) / '.lock'
+    path = Path(folder) / name
     with open(path, 'a') as handle:
         mode = fcntl.LOCK_SH if shared_lock else fcntl.LOCK_EX
         try:
@@ -179,19 +183,46 @@ def start_parent_watch(parent_pid, on_dead, interval=1.0):
     return thread
 
 
-def kill_own_group(grace=10.0):
-    """The parent is gone: end this worker and the stage subprocesses it started (one process group)."""
+def group_members(pgid, own):
+    """Pids of the other processes in process group pgid (Linux: scan /proc/*/stat)."""
+    pids = []
+    for entry in os.listdir('/proc'):
+        if not entry.isdigit() or int(entry) == own:
+            continue
+        try:
+            stat = Path('/proc', entry, 'stat').read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        fields = stat[stat.rindex(')') + 2:].split()  # state, ppid, pgrp, ...
+        if len(fields) > 2 and fields[0] != 'Z' and int(fields[2]) == pgid:
+            pids.append(int(entry))
+    return pids
+
+
+def kill_own_group(grace=10.0, exit_fn=os._exit):
+    """The parent is gone: end the stage subprocesses of this worker (one process group), then ourselves.
+
+    Runs in a watcher thread, where signal.signal() is not allowed, so it never touches our own handlers: it
+    signals every other member of the group by pid and ends the process with os._exit.
+    """
     own = os.getpid()
     print('The ComfyUI process is gone; stopping the worker.', flush=True)
-    if os.getpgrp() != own:  # not our own group (manual run): only stop ourselves
-        os.kill(own, signal.SIGTERM)
-        time.sleep(grace)
-        os.kill(own, signal.SIGKILL)
-        return
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # keep this thread alive while the group dies
-    os.killpg(own, signal.SIGTERM)
-    time.sleep(grace)
-    os.killpg(own, signal.SIGKILL)
+    if os.getpgrp() == own:  # we lead our own group: take the stage subprocesses down with us
+        members = group_members(own, own)
+        for pid in members:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline and any(p in group_members(own, own) for p in members):
+            time.sleep(0.1)
+        for pid in group_members(own, own):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    exit_fn(1)  # not our own group (manual run): only ourselves
 
 
 # ---------------------------------------------------------------- upstream setup
@@ -225,6 +256,10 @@ def selection_summary(folder, selection):
 
 
 # ---------------------------------------------------------------- subcommands
+
+def current_tracking_id(folder):
+    return shared.tracking_id(file_sha256(Path(folder) / 'tracking.json'), file_sha256(Path(folder) / 'tracking.npz'))
+
 
 def current_settings():
     from casual_exo2ego import tracking
@@ -261,8 +296,8 @@ def cmd_detect(args):
             write_detect_meta(folder, current_settings(),
                               checkpoint_identity(root / 'weights' / 'body' / 'sam3' / 'sam3.pt'))
             selection = read_json(folder / 'selection.json')
-        masks8 = read_json(folder / 'tracking.json')['masks_sha256'][:8]
-    return dict(command='detect', masks8=masks8, **selection_summary(folder, selection))
+        tid = current_tracking_id(folder)
+    return dict(command='detect', tracking_id=tid, **selection_summary(folder, selection))
 
 
 def cmd_prepare(args):
@@ -285,21 +320,25 @@ def cmd_prepare(args):
             found = ', '.join(str(p['track_id']) for p in selection['people'])
             raise WorkerError(f'Person {args.person} was not detected. Detected people: {found}.')
         frames = shared.choose_frames(selection['source']['frames'], args.start, args.frames)
-        masks8 = read_json(folder / 'tracking.json')['masks_sha256'][:8]
-        data_root = folder / shared.data_root_name(args.person, args.start, frames, args.profile, masks8)
+        tid = current_tracking_id(folder)
+        data_root = folder / shared.data_root_name(args.person, args.start, frames, args.profile, tid)
         options = dict(track=args.person, start=args.start, frames=frames, max_frames=shared.MAX_FRAMES,
                        cpu_offload=args.cpu_offload, tracking_cache=folder)  # body then does not load SAM 3 again
-        # As the demo does: reconstruct the body first, check it is still the same person, then finish.
-        prepare(clip, data_root, until='body', **options)
-        prepared = data_root / shared.CLIP_NAME
-        worker.verify_person(selection, read(prepared / 'body' / shared.CLIP_NAME / 'people.json'), args.person)
-        manifest = prepare(clip, data_root, **options)
+        # Two prepares of the same request must not run together: one exclusive lock per data root, taken
+        # after the job lock (see job_lock for the order).
+        with job_lock(folder, name=data_root.name + '.lock',
+                      message='Waiting for another preparation of this person and range...'):
+            # As the demo does: reconstruct the body first, check it is still the same person, then finish.
+            prepare(clip, data_root, until='body', **options)
+            prepared = data_root / shared.CLIP_NAME
+            worker.verify_person(selection, read(prepared / 'body' / shared.CLIP_NAME / 'people.json'), args.person)
+            manifest = prepare(clip, data_root, **options)
     manifest_data = read(manifest)
     if manifest_data['sample'] != f'{shared.CLIP_NAME}/track_{args.person}':
         raise RuntimeError('Prepared conditioning does not belong to the selected person.')
     renders = prepared / 'renders'
     return dict(command='prepare', profile=args.profile, person=args.person, start=args.start, frames=frames,
-                data_root=str(data_root), prepared=str(prepared), manifest=str(manifest), masks8=masks8,
+                data_root=str(data_root), prepared=str(prepared), manifest=str(manifest), tracking_id=tid,
                 overlay=str(prepared / 'body' / shared.CLIP_NAME / 'overlay.jpg'),
                 renders={'prior': str(renders / 'prior.mp4'), 'body': str(renders / 'body4d.mp4'),
                          'lattice': str(renders / 'lattice.mp4'),
@@ -317,9 +356,12 @@ def cmd_generate(args):
         raise WorkerError(f'{manifest} not found. Run "Exo2Ego prepare guides" first.')
     from casual_exo2ego.common import read
     from casual_exo2ego.pipeline import infer, preparation_lock
-    # As upstream's `infer` command does: hold the preparation folder shared while generating.
-    with preparation_lock(manifest.parent, fcntl.LOCK_SH):
-        infer(manifest, out, steps=args.steps, seed=args.seed, cpu_offload=args.cpu_offload)
+    data_root = Path(args.data_root).resolve()
+    # Lock order: data-root lock (shared), then upstream's preparation_lock (shared) as its `infer` command does.
+    with job_lock(data_root.parent, shared_lock=True, name=data_root.name + '.lock',
+                  message='Waiting for a preparation of this clip to finish...'):
+        with preparation_lock(manifest.parent, fcntl.LOCK_SH):
+            infer(manifest, out, steps=args.steps, seed=args.seed, cpu_offload=args.cpu_offload)
     output = out / shared.CLIP_NAME
     receipt = read(output / 'result.json')
     if not receipt.get('complete'):
@@ -353,6 +395,7 @@ def build_parser():
 
     g = sub.add_parser('generate', help='Run the denoising from a prepared manifest.')
     g.add_argument('--manifest', required=True, type=Path)
+    g.add_argument('--data-root', required=True, type=Path, help='The preparation folder (for its lock).')
     g.add_argument('--out', required=True, type=Path)
     g.add_argument('--steps', type=int, default=50)
     g.add_argument('--seed', type=int, default=42)

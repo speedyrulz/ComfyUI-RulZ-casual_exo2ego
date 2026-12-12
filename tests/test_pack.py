@@ -51,22 +51,31 @@ def test_comfy_cuda_device_uses_torch_device(client, mm):
 # ---------------------------------------------------------------- naming
 
 def test_data_root_name_includes_profile_and_tracking_hash(shared):
-    a = shared.data_root_name(1, 0, 56, 'quantized', 'abcdef01')
-    b = shared.data_root_name(1, 0, 56, 'bf16', 'abcdef01')
+    a = shared.data_root_name(1, 0, 56, 'quantized', 'abcdef012345')
+    b = shared.data_root_name(1, 0, 56, 'bf16', 'abcdef012345')
     assert a != b and '_quantized_' in a and '_bf16_' in b
-    assert a == 'data_p1_s0_f56_quantized_tabcdef01'
-    assert shared.data_root_name(2, 5, 56, 'bf16', 'abcdef01') != b
-    assert shared.data_root_name(1, 0, 56, 'quantized', '01234567') != a   # re-detection gives a new root
+    assert a == 'data_p1_s0_f56_quantized_tabcdef012345'
+    assert shared.data_root_name(2, 5, 56, 'bf16', 'abcdef012345') != b
+    assert shared.data_root_name(1, 0, 56, 'quantized', '012345678901') != a   # re-detection gives a new root
     with pytest.raises(ValueError):
-        shared.data_root_name(1, 0, 56, 'fp8', 'abcdef01')
+        shared.data_root_name(1, 0, 56, 'fp8', 'abcdef012345')
+    with pytest.raises(ValueError):
+        shared.data_root_name(1, 0, 56, 'bf16', 'abcdef01')   # the old 8 character id is no longer accepted
     with pytest.raises(ValueError):
         shared.data_root_name(1, 0, 56, 'bf16', 'xyz')
 
 
+def test_tracking_id_covers_both_cache_files(shared):
+    a = shared.tracking_id('a' * 64, 'b' * 64)
+    assert len(a) == 12 and all(c in '0123456789abcdef' for c in a)
+    assert a != shared.tracking_id('a' * 64, 'c' * 64) and a != shared.tracking_id('c' * 64, 'b' * 64)
+    assert a == hashlib.sha256(('a' * 64 + 'b' * 64).encode()).hexdigest()[:12]
+
+
 def test_output_name_includes_offload(shared):
-    on = shared.output_name('/x/job/data_p1_s0_f56_quantized_tabcdef01', 50, 42, True)
-    off = shared.output_name('/x/job/data_p1_s0_f56_quantized_tabcdef01', 50, 42, False)
-    assert on == 'out_data_p1_s0_f56_quantized_tabcdef01_s50_seed42_off1'
+    on = shared.output_name('/x/job/data_p1_s0_f56_quantized_tabcdef012345', 50, 42, True)
+    off = shared.output_name('/x/job/data_p1_s0_f56_quantized_tabcdef012345', 50, 42, False)
+    assert on == 'out_data_p1_s0_f56_quantized_tabcdef012345_s50_seed42_off1'
     assert off.endswith('_off0') and on != off
 
 
@@ -477,7 +486,7 @@ def test_generate_node_passes_blocks_to_swap_and_names_output_by_offload(pack, m
     latest.InputImpl = types.SimpleNamespace(VideoFromFile=lambda p: ('video', p))
     monkeypatch.setitem(sys.modules, 'comfy_api', types.ModuleType('comfy_api'))
     monkeypatch.setitem(sys.modules, 'comfy_api.latest', latest)
-    prepared = {'profile': 'quantized', 'job': '/jobs/abc', 'data_root': '/jobs/abc/data_p1_s0_f22_quantized_tabcdef01',
+    prepared = {'profile': 'quantized', 'job': '/jobs/abc', 'data_root': '/jobs/abc/data_p1_s0_f22_quantized_tabcdef012345',
                 'manifest': '/m.json'}
     node = pack.NODE_CLASS_MAPPINGS['RulZExo2EgoGenerate']()
     node.run(prepared, 50, 42, True, 40)
@@ -646,3 +655,99 @@ def test_text_files_use_lf():
         if path.is_file() and path.suffix in {'.py', '.sh', '.md', '.json', '.toml', '.patch', '.txt'} \
                 and '.pytest_cache' not in path.parts and '__pycache__' not in path.parts:
             assert b'\r' not in path.read_bytes(), path
+
+
+# ---------------------------------------------------------------- fix round 2
+
+@pytest.mark.skipif(os.name != 'posix', reason='process groups and /proc are Linux-only')
+def test_kill_own_group_from_a_watcher_thread_ends_the_whole_group(tmp_path):
+    record, pidfile, child_script = tmp_path / 'record.txt', tmp_path / 'child.pid', tmp_path / 'leader.py'
+    child_script.write_text(textwrap.dedent(f"""
+        import importlib.util, subprocess, sys, threading, time
+        sys.path.insert(0, {str(PACK / 'worker')!r})
+        spec = importlib.util.spec_from_file_location('wr', {str(PACK / 'worker' / 'run.py')!r})
+        run = importlib.util.module_from_spec(spec); spec.loader.exec_module(run)
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
+        open({str(pidfile)!r}, 'w').write(str(child.pid))
+        dead = subprocess.Popen([sys.executable, '-c', 'pass']); dead.wait()
+        def on_dead():
+            open({str(record)!r}, 'w').write('main' if threading.current_thread() is threading.main_thread() else 'thread')
+            run.kill_own_group(grace=1.0)
+        run.start_parent_watch(dead.pid, on_dead, interval=0.05)
+        time.sleep(60)
+    """))
+    proc = subprocess.Popen([sys.executable, str(child_script)], start_new_session=True)
+    try:
+        assert proc.wait(timeout=30) == 1
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, 9)
+    assert record.read_text() == 'thread'
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            break
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_data_root_lock_names_and_generate_arg(worker_run):
+    args = worker_run.build_parser().parse_args(['generate', '--manifest', 'm', '--data-root', 'd', '--out', 'o',
+                                                 '--profile', 'bf16'])
+    assert str(args.data_root) == 'd'
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='flock is Linux-only')
+def test_named_lock_is_separate_from_job_lock(worker_run, tmp_path):
+    import fcntl
+    with worker_run.job_lock(tmp_path, shared_lock=True):
+        with worker_run.job_lock(tmp_path, name='data_x.lock'):   # job lock first, then the data-root lock
+            with open(tmp_path / 'data_x.lock', 'a') as other:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    assert (tmp_path / '.lock').is_file() and (tmp_path / 'data_x.lock').is_file()
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='flock is Linux-only')
+def test_materialize_clip_waits_for_the_job_lock_and_keeps_existing(media, tmp_path):
+    import fcntl
+    import threading
+    payload = b'\x00\x00\x00\x18ftypisom' + b'w' * 64
+    src = tmp_path / 'in.mp4'
+    src.write_bytes(payload)
+
+    class V:
+        def get_stream_source(self):
+            return str(src)
+
+    digest = hashlib.sha256(payload).hexdigest()
+    folder = tmp_path / 'jobs' / digest[:16]
+    folder.mkdir(parents=True)
+    done = threading.Event()
+    with open(folder / '.lock', 'a') as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        t = threading.Thread(target=lambda: (media.materialize_clip(V(), tmp_path / 'jobs'), done.set()))
+        t.start()
+        assert not done.wait(0.7)                      # blocked behind the worker's lock
+        (folder / 'clip.mp4').write_bytes(b'resized by the worker')
+    t.join(10)
+    assert done.is_set() and (folder / 'clip.mp4').read_bytes() == b'resized by the worker'
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='needs process-group cleanup of the descendant')
+def test_run_process_does_not_wait_for_a_pipe_held_open_by_a_descendant(client, tmp_path):
+    script = tmp_path / 'holder.py'
+    script.write_text(textwrap.dedent("""
+        import subprocess, sys
+        subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])   # inherits stdout
+        print('worker done', flush=True)
+    """))
+    start = time.monotonic()
+    kwargs = dict(grace=2, echo=False, drain_seconds=0.5)
+    code, lines = client.run_process([sys.executable, str(script)], os.environ.copy(), tmp_path, **kwargs)
+    assert code == 0 and lines == ['worker done']
+    assert time.monotonic() - start < 20

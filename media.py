@@ -2,6 +2,7 @@
 
 torch, av and PIL are imported inside the functions that need them.
 """
+import contextlib
 import hashlib
 import io
 import os
@@ -72,6 +73,19 @@ def video_to_file(video, destination):
     return 'encoded'
 
 
+@contextlib.contextmanager
+def _publish_lock(folder):
+    """Exclusive flock on <folder>/.lock (the file the worker uses); a no-op where fcntl does not exist."""
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    with open(Path(folder) / '.lock', 'a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def materialize_clip(video, jobs_dir):
     """Store the VIDEO as <jobs>/<sha256[:16]>/clip.mp4 and return (job folder, full sha256).
 
@@ -90,14 +104,20 @@ def materialize_clip(video, jobs_dir):
         folder = jobs_dir / digest[:16]
         folder.mkdir(parents=True, exist_ok=True)
         clip = folder / 'clip.mp4'
-        if not clip.exists():
-            try:
-                os.link(staging, clip)  # fails if clip.mp4 appeared meanwhile: keep that one
-            except FileExistsError:
-                pass
-            except OSError:  # no hard links on this filesystem
-                if not clip.exists():
-                    staging.replace(clip)
+        with _publish_lock(folder):  # the worker's detect holds this same lock while it reads and resizes the clip
+            if not clip.exists():
+                try:
+                    os.link(staging, clip)  # fails if clip.mp4 appeared meanwhile: keep that one
+                except FileExistsError:
+                    pass
+                except OSError:  # no hard links on this filesystem; copy, never replace()
+                    tmp = folder / f'.clip-{os.getpid()}-{staging.name}'
+                    try:
+                        shutil.copyfile(staging, tmp)
+                        if not clip.exists():
+                            os.rename(tmp, clip)
+                    finally:
+                        tmp.unlink(missing_ok=True)
     finally:
         staging.unlink(missing_ok=True)
     return folder, digest

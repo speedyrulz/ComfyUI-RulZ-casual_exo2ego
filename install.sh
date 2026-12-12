@@ -155,8 +155,12 @@ elif [ -d "$W" ]; then
     # identical file at the same place in the models folder.
     while IFS= read -r -d '' f; do
         rel="${f#"$W/"}"
-        [ -f "$f" ] && [ -f "$MODELS/$rel" ] && cmp -s "$f" "$MODELS/$rel" \
-            || die "$f is not an identical file in $MODELS; move it there, then run install.sh again"
+        m="$MODELS/$rel"
+        # The copy must be a real, separate file: not a link, not inside $W, not the same inode as $f.
+        [ -f "$f" ] && [ ! -L "$f" ] && [ -f "$m" ] && [ ! -L "$m" ] && [ ! "$f" -ef "$m" ] || \
+            die "$f has no separate regular copy at $m; move it there, then run install.sh again"
+        case "$(readlink -f "$m")/" in "$real_w/"*) die "$m resolves into $W; not touching it" ;; esac
+        cmp -s "$f" "$m" || die "$f differs from $m; move it there, then run install.sh again"
     done < <(find "$W" ! -type d -print0)
     rm -r "$W"
     ln -s "$MODELS" "$W"

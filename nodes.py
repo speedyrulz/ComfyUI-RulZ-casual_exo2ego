@@ -48,7 +48,7 @@ class RulZExo2EgoDetectPeople:
         clip = dict(folder=result['folder'], clip=result['clip'], sha256=digest, frames=result['frames'],
                     width=result['width'], height=result['height'], fps=result['fps'],
                     people=result['people'], tracking_image_hw=result['tracking_image_hw'],
-                    seed_frame=result['seed_frame'], masks8=result['masks8'])
+                    seed_frame=result['seed_frame'], tracking_id=result['tracking_id'])
         from PIL import Image
         with Image.open(result['frame']) as frame:
             preview = media.draw_people(frame, clip['people'], clip['tracking_image_hw'])
@@ -85,7 +85,7 @@ class RulZExo2EgoPrepareGuides:
         if person_id not in ids:
             raise ValueError(f'Person {person_id} was not detected. Detected people: {", ".join(map(str, ids))}.')
         count = shared.choose_frames(clip['frames'], start_frame, frames)
-        data_root = Path(clip['folder']) / shared.data_root_name(person_id, start_frame, count, profile, clip['masks8'])
+        data_root = Path(clip['folder']) / shared.data_root_name(person_id, start_frame, count, profile, clip['tracking_id'])
         result = worker_client.run_worker(
             'prepare',
             ['--folder', clip['folder'], '--person', str(person_id), '--start', str(start_frame),
@@ -125,7 +125,7 @@ class RulZExo2EgoGenerate:
         out = Path(prepared['job']) / shared.output_name(prepared['data_root'], steps, seed, cpu_offload)
         result = worker_client.run_worker(
             'generate',
-            ['--manifest', prepared['manifest'], '--out', str(out), '--steps', str(steps), '--seed', str(seed),
+            ['--manifest', prepared['manifest'], '--data-root', prepared['data_root'], '--out', str(out), '--steps', str(steps), '--seed', str(seed),
              '--profile', profile, *_offload_args(cpu_offload)],
             profile=profile, label='generate', free_comfy_vram=free_comfy_vram, skip_ram_check=skip_ram_check,
             cpu_offload=cpu_offload, blocks_to_swap=blocks_to_swap, progress=_progress_bar())
