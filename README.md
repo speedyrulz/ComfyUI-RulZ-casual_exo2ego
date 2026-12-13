@@ -64,7 +64,8 @@ example clips to `input/`, plus `parkour_56f.mp4`, a 56-frame clip short enough 
    `SMPLX_NEUTRAL.npz` to `/workspace/ComfyUI/models/casual_exo2ego/body-models/smplx/` (for example with
    `scp`). Detection works without it; preparing the guides needs it.
 
-Setup takes about 20 to 40 minutes, mostly downloads. The log is in the instance portal and in
+Setup takes about 5 minutes on a machine with fast download (tested 2026-12-13 on an RTX 5090 with about
+6.7 Gbps: 58 GB of model files plus the venv in 4 minutes) and longer on slower ones. The log is in the instance portal and in
 `/var/log/portal/`. It ends with a summary that lists anything that failed or is missing. Use a GPU with at
 least 32 GB for the full-length example clip, or 16 GB for the 56-frame one (see [Measured](#measured)).
 
