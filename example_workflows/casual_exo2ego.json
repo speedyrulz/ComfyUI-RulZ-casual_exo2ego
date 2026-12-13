@@ -311,7 +311,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "1. Load a third-person clip (22 or more frames) and queue once.\n2. Look at the preview and pick a Person number in Exo2Ego prepare guides.\n3. Queue again. Detection is cached, so only the guides and the generation run.\n4. The first run needs install.sh and the model files; see the README."
+        "1. Load a third-person clip (22 or more frames) and queue once.\n2. Look at the preview and pick a Person number in Exo2Ego prepare guides.\n3. Queue again. Detection is cached, so only the guides and the generation run.\n4. The first run needs install.sh and the model files; see the README.\n5. On a 16 GB card: use the quantized profile, a clip of about 56 frames or fewer, and blocks_to_swap 48."
       ],
       "color": "#432",
       "bgcolor": "#653"

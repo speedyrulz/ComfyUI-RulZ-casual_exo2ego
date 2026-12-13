@@ -5,16 +5,19 @@ ComfyUI nodes that turn a third-person video into the first-person video of a pe
 and Brian Curless. The upstream code runs unchanged, apart from one small patch, in its own Python venv. The
 nodes start it as worker processes, so none of its dependencies touch your ComfyUI environment.
 
-Status: the `bf16` profile is upstream's own pipeline. The `quantized` profile is new here and **not yet
-verified end to end on a GPU**, and running on a 16 GB card (with `cpu_offload` and `blocks_to_swap`) is also
-**unverified**. Treat the first runs as a test.
+Status (2026-12-13): both profiles ran the example workflow end to end in ComfyUI on a 96 GB RTX PRO 6000.
+The `quantized` profile matches `bf16` closely (see [Measured](#measured)). A 16 GB card should work for short
+clips only: about 56 frames or fewer, with `blocks_to_swap` at 48. That was measured on the big card and has
+**not yet been run on a real 16 GB card**.
 
 ## Requirements
 
 - Linux or WSL2 (upstream uses `fcntl`; it does not run on Windows directly). x86_64, Python 3.12, git.
 - An NVIDIA GPU with CUDA 12.8 drivers. Upstream was only tested on an 80 GB H200.
-- The `quantized` profile (INT8 base model, NVFP4 text encoder) is meant to fit 16 GB cards with CPU offload.
-  Expect to need a lot of system RAM. Rough free-RAM estimates the nodes check before they start:
+- VRAM: the `bf16` profile peaks at about 38 GB and the `quantized` one at about 28 GB on a 90-frame window
+  with the default settings. A 16 GB card needs the `quantized` profile, a clip of about 56 frames or fewer and
+  `blocks_to_swap` 48 (see [Measured](#measured)).
+- Expect to need a lot of system RAM. Rough free-RAM estimates the nodes check before they start:
 
   | Step | quantized | bf16 |
   | --- | --- | --- |
@@ -22,7 +25,7 @@ verified end to end on a GPU**, and running on a 16 GB card (with `cpu_offload` 
   | prepare guides | 24 GB | 64 GB |
   | generate | 30 GB | 50 GB |
 
-  These are estimates, not measurements. VRAM is not checked. Turn on `skip_ram_check` to run anyway.
+  These RAM figures are estimates, not measurements. VRAM is not checked. Turn on `skip_ram_check` to run anyway.
 - About 113 GB of disk for the bf16 files, less for the quantized ones, plus the venv (several GB).
 
 ## Install
@@ -89,8 +92,10 @@ All nodes are in the category `RulZ/Exo2Ego`. The example workflow is in `exampl
 - Inputs: `prepared` (carries the profile), `steps` (default 50), `seed` (default 42), `cpu_offload`,
   `blocks_to_swap`, `free_comfy_vram`, `skip_ram_check`.
 - `blocks_to_swap` (0 to 48, default 0) is how many of the 50 H3 blocks are kept in RAM when `cpu_offload` is on.
-  0 means upstream's own value, 26. More blocks use less VRAM and run slower; for a 16 GB card try 40 or more.
-  It is passed to the worker as `EXO2EGO_BLOCKS_TO_SWAP`, which the patch reads.
+  0 means upstream's own value, 26. Each extra block saves about 0.4 GB of VRAM; on the test machine it cost no
+  speed (a slower PCIe link may). Use 48 on a 16 GB card. It cannot make up for a long clip: the rest of the
+  memory grows with the number of frames. It is passed to the worker as `EXO2EGO_BLOCKS_TO_SWAP`, which the
+  patch reads.
 - Outputs: `video` (upstream's `generated.mp4` as a VIDEO, so its frame timing is kept), `frames`, `fps`.
 
 Two ComfyUI servers can share one install (one worker home). Each clip folder has a lock: detection takes it
@@ -105,8 +110,31 @@ so the second run starts at the guides. Cancelling in ComfyUI stops the worker a
 
 - `bf16`: upstream as released (BF16 base model and Qwen3-VL encoder). Same behaviour as the unpatched code.
 - `quantized`: the INT8 ConvRot pruned base model and the NVFP4/AWQ Qwen3-VL encoder. Everything else is
-  unchanged. Verified here so far: imports, file selection and the offline tests. **Not verified**: a full
-  generation, speed, VRAM use and output quality against bf16.
+  unchanged. Output is very close to `bf16` and it uses about 10 GB less VRAM (see below).
+
+## Measured
+
+On 2026-12-13, on a rented RTX PRO 6000 (96 GB), through the example workflow in ComfyUI, with upstream's
+`examples/videos/parkour.mp4` (100 frames, 1080p, one person), 50 steps, seed 42, default settings unless noted.
+
+| Run | Total time | Peak VRAM in generate |
+| --- | --- | --- |
+| `bf16`, 90-frame window | 22 min 15 s | 37.7 GB |
+| `quantized`, 90-frame window | 20 min 42 s | 27.7 GB |
+| `quantized`, 90-frame window, `blocks_to_swap` 46 | generate took the same time | 20.0 GB |
+| `quantized`, 56-frame clip, `blocks_to_swap` 48 | 11 min 25 s | 13.6 GB |
+
+- Quality: with the same guides, `quantized` against `bf16` scores SSIM 0.93 and PSNR 31.7 dB; the two videos
+  look the same apart from fine detail.
+- Peak VRAM of the other steps on the 100-frame clip: detection 7.6 GB, body 7.5 GB, text encoder (NVFP4 with
+  offload) about 11 GB, VAE 7.6 GB.
+- The scene step (Pi3X) is the hardest one to fit, and it reads **the whole clip**, not just the `frames`
+  window: 27.2 GiB for 100 frames, 23.7 for 90, 15.1 for 60 and 14.2 for 56. So on a 16 GB card, trim the
+  clip itself to about 56 frames before loading it; a smaller `frames` setting alone does not help this step.
+- The body step gives slightly different results on each run (camera paths about 3 mm apart). That is
+  upstream's own behaviour.
+- Not yet measured: a run on a real 16 GB card, where Windows and other programs also use VRAM, and speed on
+  consumer cards.
 
 The profile is set with the environment variable `EXO2EGO_PROFILE`, which the nodes pass to the worker.
 Upstream's stage receipts do not record the profile, so each profile gets its own data folder.
