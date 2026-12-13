@@ -28,7 +28,7 @@ class RulZExo2EgoDetectPeople:
     @classmethod
     def INPUT_TYPES(cls):
         return {'required': {
-            'video': ('VIDEO', {'tooltip': 'A third-person clip with one to three people.'}),
+            'video': ('VIDEO', {'tooltip': 'A third-person clip with one to three people. On a 16 GB card keep it to about 56 frames: the scene step reads the whole clip.'}),
             'free_comfy_vram': ('BOOLEAN', {'default': True, 'tooltip': "Unload ComfyUI's models before the worker starts."}),
             'skip_ram_check': ('BOOLEAN', {'default': False, 'tooltip': 'Start even when free RAM is below the estimate.'}),
         }}
@@ -66,8 +66,8 @@ class RulZExo2EgoPrepareGuides:
             'clip': (CLIP_TYPE,),
             'person_id': ('INT', {'default': 1, 'min': 1, 'max': 3, 'tooltip': 'The person whose view to generate, as numbered in the preview.'}),
             'start_frame': ('INT', {'default': 0, 'min': 0, 'max': 100000, 'tooltip': 'First source frame of the window.'}),
-            'frames': (['auto'] + [str(n) for n in shared.FRAME_WINDOWS], {'default': 'auto', 'tooltip': 'Window length (17n + 5). Auto uses the longest that fits, up to 107.'}),
-            'profile': (['quantized', 'bf16'], {'default': shared.DEFAULT_PROFILE, 'tooltip': 'quantized: INT8 base and NVFP4 text encoder, for smaller GPUs (not yet verified). bf16: upstream as released.'}),
+            'frames': (['auto'] + [str(n) for n in shared.FRAME_WINDOWS], {'default': 'auto', 'tooltip': 'Window length (17n + 5). Auto uses the longest that fits, up to 107. A shorter window lowers generate VRAM but not the scene step, which reads the whole clip.'}),
+            'profile': (['quantized', 'bf16'], {'default': shared.DEFAULT_PROFILE, 'tooltip': 'quantized: INT8 base and NVFP4 text encoder, about 10 GB less VRAM, output very close to bf16. bf16: upstream as released.'}),
             'cpu_offload': ('BOOLEAN', {'default': True, 'tooltip': 'Stream the text encoder from RAM to save VRAM.'}),
             'free_comfy_vram': ('BOOLEAN', {'default': True}),
             'skip_ram_check': ('BOOLEAN', {'default': False}),
@@ -109,7 +109,7 @@ class RulZExo2EgoGenerate:
             'steps': ('INT', {'default': 50, 'min': 1, 'max': 100, 'tooltip': 'Denoising steps.'}),
             'seed': ('INT', {'default': 42, 'min': 0, 'max': 2147483647}),
             'cpu_offload': ('BOOLEAN', {'default': True, 'tooltip': 'Swap transformer blocks from RAM to save VRAM.'}),
-            'blocks_to_swap': ('INT', {'default': 0, 'min': 0, 'max': 48, 'tooltip': 'H3 blocks (of 50) kept in RAM when cpu_offload is on. 0 uses upstream\'s default of 26. More blocks use less VRAM and run slower. Try 40 or more on a 16 GB card.'}),
+            'blocks_to_swap': ('INT', {'default': 0, 'min': 0, 'max': 48, 'tooltip': 'H3 blocks (of 50) kept in RAM when cpu_offload is on. 0 uses upstream\'s default of 26. Each extra block saves about 0.4 GB of VRAM. Use 48 on a 16 GB card, with a clip of about 56 frames or fewer.'}),
             'free_comfy_vram': ('BOOLEAN', {'default': True}),
             'skip_ram_check': ('BOOLEAN', {'default': False}),
         }}
