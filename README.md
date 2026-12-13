@@ -46,6 +46,29 @@ It does not use sudo.
 
 To install somewhere else, pass `--home DIR` and start ComfyUI with `EXO2EGO_HOME=DIR`.
 
+## Run on vast.ai
+
+`vastai/provision.sh` sets up a rented machine that runs vast.ai's ComfyUI image (`vastai/comfy`). On the first
+boot, before ComfyUI starts, it installs this pack and its worker venv, downloads the model files and checks
+each one against its SHA-256. It also adds the example workflow (Workflows > casual_exo2ego) and upstream's
+example clips to `input/`, plus `parkour_56f.mp4`, a 56-frame clip short enough for a 16 GB card.
+
+1. Create a template from vast.ai's ComfyUI template and add these environment variables:
+   - `PROVISIONING_SCRIPT=https://raw.githubusercontent.com/speedyrulz/ComfyUI-RulZ-casual_exo2ego/main/vastai/provision.sh`
+   - `EXO2EGO_MODELS=quantized` (or `bf16`, or `both`). Quantized needs about 58 GB of model files, bf16 about
+     115 GB, both about 150 GB. Give the machine at least 120, 170 or 200 GB of disk.
+2. For the gated SAM 3 and SAM 3D Body files, set `HF_TOKEN` in your vast.ai account's environment variables,
+   not in the template: a Hugging Face read token from an account that has access to both. Without it, those
+   files are skipped and the summary says so.
+3. SMPL-X needs a login on its own site, so it cannot be downloaded on the machine. After boot, copy your
+   `SMPLX_NEUTRAL.npz` to `/workspace/ComfyUI/models/casual_exo2ego/body-models/smplx/` (for example with
+   `scp`). Detection works without it; preparing the guides needs it.
+
+Setup takes about 5 minutes on a machine with fast download (tested 2026-12-13 on an RTX 5090 with about
+6.7 Gbps: 58 GB of model files plus the venv in 4 minutes) and longer on slower ones. The log is in the instance portal and in
+`/var/log/portal/`. It ends with a summary that lists anything that failed or is missing. Use a GPU with at
+least 32 GB for the full-length example clip, or 16 GB for the 56-frame one (see [Measured](#measured)).
+
 ## Model files
 
 Everything goes under `ComfyUI/models/casual_exo2ego/`, in the same layout as upstream's `weights/` folder.

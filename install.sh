@@ -5,7 +5,7 @@
 #   bash install.sh [--comfyui DIR] [--home DIR]
 #
 #   --comfyui  ComfyUI folder (models go in DIR/models/casual_exo2ego). Default: two levels above this
-#              pack when it sits in custom_nodes, else /home/jeff/ComfyUI.
+#              pack when it sits in custom_nodes, else ~/ComfyUI.
 #   --home     Worker home. Default: $EXO2EGO_HOME, else ~/casual_exo2ego.
 set -euo pipefail
 
@@ -32,7 +32,7 @@ if [ -z "$COMFY" ]; then
     if [ "$(basename "$(dirname "$PACK")")" = "custom_nodes" ]; then
         COMFY="$(dirname "$(dirname "$PACK")")"
     else
-        COMFY="/home/jeff/ComfyUI"
+        COMFY="$HOME/ComfyUI"
     fi
 fi
 [ -d "$COMFY" ] || die "ComfyUI folder not found: $COMFY (use --comfyui)"
