@@ -118,8 +118,8 @@ class RulZExo2EgoGenerate:
             'skip_ram_check': ('BOOLEAN', {'default': False}),
         }, 'optional': {
             # optional, so API-format prompts saved before these inputs existed still validate
-            'liteca': (LITECA_CHOICES, {'default': 'off', 'tooltip': 'LiteCa feature caching (arXiv 2612.06318): skips whole passes through the 50 blocks on most steps after the first 8 and reuses a forecast instead. New, and not yet tested on a GPU. It changes fine detail. Meant for about 50 steps; a run of 8 steps or fewer skips nothing. Off runs exactly as before.'}),
-            'liteca_cache': (list(shared.LITECA_CACHES), {'default': 'gpu', 'tooltip': 'Where LiteCa keeps its cached features. gpu is faster; cpu saves VRAM and streams the history in on each skipped step. Only used when liteca is on.'}),
+            'liteca': (LITECA_CHOICES, {'default': 'off', 'tooltip': 'LiteCa feature caching (arXiv 2612.06318): skips whole passes through the 50 blocks on most steps after the first 8 and reuses a forecast instead. About 3 times faster at 50 steps, but fine texture gets softer: in our test plain 17 to 25 steps looked better for about the same time or a little more. A run of 8 steps or fewer skips nothing. Off runs exactly as before.'}),
+            'liteca_cache': (list(shared.LITECA_CACHES), {'default': 'gpu', 'tooltip': 'Where LiteCa keeps its cached features. cpu saves VRAM and was as fast as gpu in our test. Only used when liteca is on.'}),
         }}
 
     RETURN_TYPES = ('VIDEO', 'IMAGE', 'FLOAT')

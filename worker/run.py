@@ -447,7 +447,7 @@ def build_parser():
     g.add_argument('--profile', required=True, choices=shared.PROFILES)
     offload(g)
     g.add_argument('--liteca', choices=('off',) + shared.LITECA_PRESETS, default='off',
-                   help='LiteCa feature caching: skips most block-stack runs (new, not yet tested on a GPU).')
+                   help='LiteCa feature caching: skips most block-stack runs; faster, with softer fine texture.')
     g.add_argument('--liteca-cache', choices=shared.LITECA_CACHES, default='gpu',
                    help='Where the LiteCa history lives.')
     g.add_argument('--liteca-anchor-steps', default=None,
