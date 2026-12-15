@@ -113,13 +113,15 @@ All nodes are in the category `RulZ/Exo2Ego`. The example workflow is in `exampl
 
 **Exo2Ego generate**: runs the denoising.
 - Inputs: `prepared` (carries the profile), `steps` (default 50), `seed` (default 42), `cpu_offload`,
-  `blocks_to_swap`, `free_comfy_vram`, `skip_ram_check`.
+  `blocks_to_swap`, `free_comfy_vram`, `skip_ram_check`, `liteca` (`off` default, or `paper preset`),
+  `liteca_cache` (`gpu` default, or `cpu`).
 - `blocks_to_swap` (0 to 48, default 0) is how many of the 50 H3 blocks are kept in RAM when `cpu_offload` is on.
   0 means upstream's own value, 26. Each extra block saves about 0.4 GB of VRAM; on the test machine it cost no
   speed (a slower PCIe link may). Use 48 on a 16 GB card. It cannot make up for a long clip: the rest of the
   memory grows with the number of frames. It is passed to the worker as `EXO2EGO_BLOCKS_TO_SWAP`, which the
   patch reads.
 - Outputs: `video` (upstream's `generated.mp4` as a VIDEO, so its frame timing is kept), `frames`, `fps`.
+- `liteca` and `liteca_cache` turn on [LiteCa](#liteca-feature-caching); see below. Off, the node runs as before.
 
 Two ComfyUI servers can share one install (one worker home). Each clip folder has a lock: detection takes it
 exclusively, preparation holds it shared while it reads the tracking cache, and generation holds upstream's
@@ -128,6 +130,44 @@ still compete for the same GPU and RAM, so run one at a time per GPU.
 
 Typical use: queue the workflow once, look at the preview, set `person_id`, queue again. Detection is cached,
 so the second run starts at the guides. Cancelling in ComfyUI stops the worker and everything it started.
+
+## LiteCa feature caching
+
+New, and **not yet tested on a GPU**. Off by default; with `liteca` set to `off` nothing changes: same command
+line, same output folder name, same behaviour.
+
+LiteCa ([arXiv:2612.06318](https://arxiv.org/abs/2612.06318)) saves time by not running the 50 H3 blocks on every
+step. On most steps after a warm-up no block runs at all: the generated video tokens' block-stack output is
+replaced by a forecast fitted to the earlier full passes (a few cached features per sublayer, a first-order
+Taylor forecast and a small correction fitted at each full pass), and the other tokens (text, reference, body)
+are not computed on that step. The embedding, the final layer and the VAE run as usual.
+The `paper preset` is the one published for H3: gate rank 3, warm-up 8 steps, a full pass every 5 steps after
+that. At 50 steps that is 16 full passes and 34 skipped ones (steps 0-7, then 12, 17, ..., 47).
+The saving is an estimate, not a measurement: roughly the share of skipped steps, about two thirds of the block
+time at 50 steps, less the cost of the forecast. LiteCa also needs memory: the cached history (two full passes
+of the target rows' features, on the GPU or in RAM) plus temporary working memory on the full steps. Expect it to
+change fine detail. It is meant for about 50 steps; a run of 8 steps or fewer skips nothing and runs normally.
+
+- `liteca`: `off` or `paper preset`.
+- `liteca_cache`: where the cached features live. `gpu` is faster. `cpu` keeps them in RAM and streams them in
+  chunks on each skipped step, to save VRAM. Only used when `liteca` is on.
+
+How it is wired: the worker runs a small entry point, `worker/liteca_generate.py`, in place of upstream's
+inference subprocess. It calls upstream's own `generate()` with a few model functions wrapped in that process
+only; nothing in upstream or in `patches/` changes, and the same locks, interpreter and arguments are used. Only
+the generated target video rows are cached. The checks that make a wrong setup fail loudly (rather than give a
+quietly worse video) live in `worker/liteca_ego.py`. The caches are freed before the VAE decodes.
+
+A LiteCa run writes to its own folder (`..._lcpaper-gpu` or `..._lcpaper-cpu`), so it never reuses or overwrites
+a plain run, and its `liteca.json` next to `result.json` records the settings, which steps were full and
+which skipped, and the cache size. The worker's `EXO2EGO_RESULT` line carries the
+same under `liteca`. For tuning, the worker also takes `--liteca-anchor-steps` (`all` or a list such as
+`0,1,2,5,8`); it is not on the node. Only the node derives folder names, so when you run the worker yourself
+give each anchor list its own `--out` folder; a second run in the same folder overwrites the first.
+
+The LiteCa algorithm (`worker/liteca_core/`, copied unchanged from the ComfyUI-LiteCa-H3 pack) is by the LiteCa
+authors, [github.com/samynhn/LiteCa](https://github.com/samynhn/LiteCa), under the Apache License 2.0; its
+`LICENSE` and `NOTICE` are in that folder.
 
 ## Profiles
 
@@ -178,6 +218,8 @@ Under the worker home (`~/casual_exo2ego` or `$EXO2EGO_HOME`):
 - `jobs/<clip id>/clip.mp4`, `selection.json`, `tracking.*`: one folder per input clip.
 - `jobs/<clip id>/data_p<person>_s<start>_f<frames>_<profile>_t<tracking id>/clip/`: the prepared guides and stage logs.
 - `jobs/<clip id>/out_<data folder>_s<steps>_seed<seed>_off<0|1>/clip/`: `generated.mp4`, `generated.safetensors`, `result.json`.
+  With LiteCa on the folder name ends in `_lcpaper-gpu` or `_lcpaper-cpu`, and `liteca.json` sits next to
+  `result.json`.
 
 Delete a folder under `jobs/` to free space. The nodes follow the newest stage log in the data folder and
 show its progress in the ComfyUI progress bar and the console.
@@ -188,7 +230,9 @@ show its progress in the ComfyUI progress bar and the console.
 python -m pytest tests -q
 ```
 
-The tests are offline: they stub ComfyUI and need no GPU.
+The tests are offline: they stub ComfyUI and need no GPU. The LiteCa glue has CPU-only tests against upstream's
+real tiny H3 transformer; run them in WSL with the worker's own Python (no pytest there):
+`bash tests/run_liteca_tests.sh`. They skip when torch or upstream is missing.
 
 ## Credit and licences
 
@@ -198,4 +242,7 @@ The tests are offline: they stub ComfyUI and need no GPU.
 - Upstream code is under the MIT licence. The ego-view adapter is under the
   [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE). Other models
   and code keep their own terms; see upstream's `licenses/` folder (`THIRD_PARTY.md`, `DATASET_LICENSES.md`).
+- LiteCa: [arXiv:2612.06318](https://arxiv.org/abs/2612.06318),
+  [github.com/samynhn/LiteCa](https://github.com/samynhn/LiteCa), Apache License 2.0. `worker/liteca_core/` is a
+  copy of its model-agnostic core and keeps that licence.
 - The patch and the nodes in this pack are MIT licensed.

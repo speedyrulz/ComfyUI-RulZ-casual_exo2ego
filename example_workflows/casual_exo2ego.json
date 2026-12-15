@@ -216,7 +216,7 @@
       ],
       "size": [
         330,
-        180
+        240
       ],
       "flags": {},
       "order": 5,
@@ -257,7 +257,9 @@
         true,
         0,
         true,
-        false
+        false,
+        "off",
+        "gpu"
       ]
     },
     {

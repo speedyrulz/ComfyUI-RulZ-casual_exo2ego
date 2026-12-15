@@ -15,6 +15,10 @@ MAX_FRAMES = 107
 MIN_FRAMES = 22
 FRAME_WINDOWS = tuple(range(MIN_FRAMES, MAX_FRAMES + 1, 17))  # 22, 39, 56, 73, 90, 107
 
+# LiteCa (feature caching in generate): the presets and cache devices the worker accepts.
+LITECA_PRESETS = ('paper',)
+LITECA_CACHES = ('gpu', 'cpu')
+
 STAGES = ('body', 'scene', 'camera', 'render', 'vae', 'qwen', 'validate')
 
 RESULT_PREFIX = 'EXO2EGO_RESULT '
@@ -70,10 +74,43 @@ def data_root_name(person, start, frames, profile, tid):
     return f'data_p{int(person)}_s{int(start)}_f{int(frames)}_{profile}_t{tid}'
 
 
-def output_name(data_root, steps, seed, cpu_offload):
+def parse_anchor_steps(text):
+    """None (the preset's own schedule), 'all', or a tuple of increasing step numbers that starts at 0.
+    For testing and tuning LiteCa only."""
+    text = (text or '').strip()
+    if not text:
+        return None
+    if text.lower() == 'all':
+        return 'all'
+    try:
+        steps = tuple(int(part) for part in text.replace(';', ',').split(',') if part.strip())
+    except ValueError:
+        steps = ()
+    if not steps or steps[0] != 0 or any(a >= b for a, b in zip(steps, steps[1:])):
+        raise ValueError("LiteCa anchor steps must be 'all' or increasing comma-separated step numbers that "
+                         "start at 0, for example '0,1,2,5,8'.")
+    return steps
+
+
+def output_name(data_root, steps, seed, cpu_offload, liteca='off', liteca_cache='gpu', liteca_anchors=None):
     """Folder name for one generation under the job folder. Offload is in the name so two runs that differ
-    only in it never share a folder."""
-    return f'out_{Path(data_root).name}_s{int(steps)}_seed{int(seed)}_off{1 if cpu_offload else 0}'
+    only in it never share a folder. With LiteCa on, a suffix names the preset, the cache device and (for tests)
+    the explicit anchor list, so a LiteCa run never reuses or overwrites a plain run's folder; with it off the
+    name is exactly what it always was."""
+    name = f'out_{Path(data_root).name}_s{int(steps)}_seed{int(seed)}_off{1 if cpu_offload else 0}'
+    if liteca in (None, '', 'off'):
+        return name
+    if liteca not in LITECA_PRESETS:
+        raise ValueError(f'Unknown LiteCa preset {liteca!r}')
+    if liteca_cache not in LITECA_CACHES:
+        raise ValueError(f'Unknown LiteCa cache device {liteca_cache!r}')
+    name += f'_lc{liteca}-{liteca_cache}'
+    anchors = parse_anchor_steps(liteca_anchors) if isinstance(liteca_anchors, str) else liteca_anchors
+    if anchors:
+        import hashlib
+        text = anchors if anchors == 'all' else ','.join(str(int(s)) for s in anchors)
+        name += '-a' + hashlib.sha256(text.encode('ascii')).hexdigest()[:8]
+    return name
 
 
 def format_result(result):
