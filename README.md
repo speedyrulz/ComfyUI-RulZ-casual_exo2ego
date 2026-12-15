@@ -133,8 +133,9 @@ so the second run starts at the guides. Cancelling in ComfyUI stops the worker a
 
 ## LiteCa feature caching
 
-New, and **not yet tested on a GPU**. Off by default; with `liteca` set to `off` nothing changes: same command
-line, same output folder name, same behaviour.
+Off by default; with `liteca` set to `off` nothing changes: same command line, same output folder name, same
+behaviour. **In our test, simply running fewer steps gave a better video in about the same time** (see the table),
+so try `steps` 17 to 25 first.
 
 LiteCa ([arXiv:2612.06318](https://arxiv.org/abs/2612.06318)) saves time by not running the 50 H3 blocks on every
 step. On most steps after a warm-up no block runs at all: the generated video tokens' block-stack output is
@@ -143,14 +144,30 @@ Taylor forecast and a small correction fitted at each full pass), and the other 
 are not computed on that step. The embedding, the final layer and the VAE run as usual.
 The `paper preset` is the one published for H3: gate rank 3, warm-up 8 steps, a full pass every 5 steps after
 that. At 50 steps that is 16 full passes and 34 skipped ones (steps 0-7, then 12, 17, ..., 47).
-The saving is an estimate, not a measurement: roughly the share of skipped steps, about two thirds of the block
-time at 50 steps, less the cost of the forecast. LiteCa also needs memory: the cached history (two full passes
-of the target rows' features, on the GPU or in RAM) plus temporary working memory on the full steps. Expect it to
-change fine detail. It is meant for about 50 steps; a run of 8 steps or fewer skips nothing and runs normally.
+
+Measured on 2026-12-15 on a rented L40S: `quantized`, the 56-frame `parkour_56f.mp4`, `blocks_to_swap` 48, seed 42.
+One clip, so take it as a guide. SSIM is the similarity to the normal 50-step video (1.0 is identical); fine detail
+is the variance of an edge filter (higher is sharper).
+
+| Run | Generate time | Peak VRAM | SSIM | Fine detail |
+| --- | --- | --- | --- | --- |
+| 50 steps | 1,199 s | 13.7 GB | 1.00 | 120 |
+| 25 steps | 620 s | 13.7 GB | 0.94 | 113 |
+| 17 steps | 439 s | 13.7 GB | 0.92 | 107 |
+| 50 steps, `paper preset`, cache on `gpu` | 405 s | 14.9 GB | 0.89 | 73 |
+| 50 steps, `paper preset`, cache on `cpu` | 407 s | 14.3 GB | 0.89 | 73 |
+| 50 steps, 16 full passes with the last 5 steps full (worker only) | 417 s | 14.3 GB | 0.91 | 95 |
+
+- The scene and movement match, but fine texture gets softer. The preset skips the last two steps, where this
+  model's schedule still removes a lot of noise.
+- `bf16`: 1,363 s without and 463 s with the preset, 32.2 and 33.4 GB, SSIM 0.89.
+- `cpu` gives the same video as `gpu`, to the byte, at the same speed here, and needs less VRAM.
+- With every step run in full (`--liteca-anchor-steps all`) the output equals the normal run to the byte.
+- A run of 8 steps or fewer skips nothing and runs normally.
 
 - `liteca`: `off` or `paper preset`.
-- `liteca_cache`: where the cached features live. `gpu` is faster. `cpu` keeps them in RAM and streams them in
-  chunks on each skipped step, to save VRAM. Only used when `liteca` is on.
+- `liteca_cache`: where the cached features live. `cpu` keeps them in RAM and streams them in chunks on each
+  skipped step, to save VRAM; it was as fast as `gpu` in our test. Only used when `liteca` is on.
 
 How it is wired: the worker runs a small entry point, `worker/liteca_generate.py`, in place of upstream's
 inference subprocess. It calls upstream's own `generate()` with a few model functions wrapped in that process

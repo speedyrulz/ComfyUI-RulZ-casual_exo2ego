@@ -840,7 +840,7 @@ def test_generate_node_liteca_inputs_are_optional_with_safe_defaults(pack):
     for name in ('liteca', 'liteca_cache'):
         assert required[name][1]['tooltip']
     tip = required['liteca'][1]['tooltip']
-    assert 'not yet tested on a GPU' in tip and '8 steps or fewer' in tip and 'fine detail' in tip
+    assert 'fine texture gets softer' in tip and '8 steps or fewer' in tip
 
 
 def _run_generate_node(pack, monkeypatch, *call_args, **call_kwargs):
