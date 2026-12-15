@@ -165,7 +165,7 @@ same under `liteca`. For tuning, the worker also takes `--liteca-anchor-steps` (
 `0,1,2,5,8`); it is not on the node. Only the node derives folder names, so when you run the worker yourself
 give each anchor list its own `--out` folder; a second run in the same folder overwrites the first.
 
-The LiteCa algorithm (`worker/liteca_core/`, copied unchanged from the ComfyUI-LiteCa-H3 pack) is by the LiteCa
+The LiteCa algorithm (`worker/liteca_core/`, the parts of LiteCa's own code this option needs) is by the LiteCa
 authors, [github.com/samynhn/LiteCa](https://github.com/samynhn/LiteCa), under the Apache License 2.0; its
 `LICENSE` and `NOTICE` are in that folder.
 
