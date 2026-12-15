@@ -1,0 +1,26 @@
+ComfyUI-RulZ-casual_exo2ego
+Casual Exo2Ego nodes for ComfyUI, with optional LiteCa feature caching.
+
+This folder (worker/liteca_core/) bundles the model-agnostic parts of LiteCa
+(commit 1dc8211: configuration schema, core runtime, forecasters and
+schedules). It was copied unchanged from the ComfyUI-LiteCa-H3 node pack, where
+the "from liteca." imports were rewritten as relative imports. The files keep
+their SPDX headers and are licensed under the Apache License, Version 2.0 (see
+LICENSE in this folder). The rest of this repository is MIT licensed. The
+LiteCa Diffusers backends, model adapters and the Diffusers CacheMixin patch
+mentioned below are not bundled.
+
+The original LiteCa NOTICE follows, unchanged.
+
+----------------------------------------------------------------------------
+
+LiteCa: Memory-Efficient Feature Caching for Diffusion Acceleration
+Copyright 2026 Mian-Heng Shan
+
+Repository: https://github.com/samynhn/LiteCa
+
+The optional Diffusers CacheMixin integration patch is based on
+Hugging Face Diffusers v0.43.0. The upstream file carries the notice:
+Copyright 2026 The HuggingFace Team. All rights reserved.
+Upstream source:
+https://github.com/huggingface/diffusers/blob/v0.43.0/src/diffusers/models/cache_utils.py

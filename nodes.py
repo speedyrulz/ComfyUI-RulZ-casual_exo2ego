@@ -101,6 +101,10 @@ class RulZExo2EgoPrepareGuides:
         return (prepared, *images)
 
 
+LITECA_CHOICES = ['off', 'paper preset']
+LITECA_PRESET_OF = {'off': 'off', 'paper preset': 'paper'}
+
+
 class RulZExo2EgoGenerate:
     @classmethod
     def INPUT_TYPES(cls):
@@ -112,6 +116,10 @@ class RulZExo2EgoGenerate:
             'blocks_to_swap': ('INT', {'default': 0, 'min': 0, 'max': 48, 'tooltip': 'H3 blocks (of 50) kept in RAM when cpu_offload is on. 0 uses upstream\'s default of 26. Each extra block saves about 0.4 GB of VRAM. Use 48 on a 16 GB card, with a clip of about 56 frames or fewer.'}),
             'free_comfy_vram': ('BOOLEAN', {'default': True}),
             'skip_ram_check': ('BOOLEAN', {'default': False}),
+        }, 'optional': {
+            # optional, so API-format prompts saved before these inputs existed still validate
+            'liteca': (LITECA_CHOICES, {'default': 'off', 'tooltip': 'LiteCa feature caching (arXiv 2612.06318): skips whole passes through the 50 blocks on most steps after the first 8 and reuses a forecast instead. New, and not yet tested on a GPU. It changes fine detail. Meant for about 50 steps; a run of 8 steps or fewer skips nothing. Off runs exactly as before.'}),
+            'liteca_cache': (list(shared.LITECA_CACHES), {'default': 'gpu', 'tooltip': 'Where LiteCa keeps its cached features. gpu is faster; cpu saves VRAM and streams the history in on each skipped step. Only used when liteca is on.'}),
         }}
 
     RETURN_TYPES = ('VIDEO', 'IMAGE', 'FLOAT')
@@ -120,13 +128,22 @@ class RulZExo2EgoGenerate:
     CATEGORY = CATEGORY
     DESCRIPTION = "Generates the first-person video. The model profile is the one chosen in Exo2Ego prepare guides."
 
-    def run(self, prepared, steps, seed, cpu_offload=True, blocks_to_swap=0, free_comfy_vram=True, skip_ram_check=False):
+    def run(self, prepared, steps, seed, cpu_offload=True, blocks_to_swap=0, free_comfy_vram=True, skip_ram_check=False,
+            liteca='off', liteca_cache='gpu'):
         profile = prepared['profile']
-        out = Path(prepared['job']) / shared.output_name(prepared['data_root'], steps, seed, cpu_offload)
+        preset = LITECA_PRESET_OF.get(liteca)
+        if preset is None:
+            raise ValueError(f'unknown liteca setting {liteca!r}')
+        if liteca_cache not in shared.LITECA_CACHES:
+            raise ValueError(f'unknown liteca_cache setting {liteca_cache!r}')
+        # off: no new name, no new arguments, exactly the earlier behaviour
+        lite_name = dict(liteca=preset, liteca_cache=liteca_cache) if preset != 'off' else {}
+        lite_args = ['--liteca', preset, '--liteca-cache', liteca_cache] if preset != 'off' else []
+        out = Path(prepared['job']) / shared.output_name(prepared['data_root'], steps, seed, cpu_offload, **lite_name)
         result = worker_client.run_worker(
             'generate',
             ['--manifest', prepared['manifest'], '--data-root', prepared['data_root'], '--out', str(out), '--steps', str(steps), '--seed', str(seed),
-             '--profile', profile, *_offload_args(cpu_offload)],
+             '--profile', profile, *_offload_args(cpu_offload), *lite_args],
             profile=profile, label='generate', free_comfy_vram=free_comfy_vram, skip_ram_check=skip_ram_check,
             cpu_offload=cpu_offload, blocks_to_swap=blocks_to_swap, progress=_progress_bar())
         from comfy_api.latest import InputImpl

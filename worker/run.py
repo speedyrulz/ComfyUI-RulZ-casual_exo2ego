@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -346,7 +347,44 @@ def cmd_prepare(args):
                 fps=manifest_data.get('fps'))
 
 
+def cpu_offload_flags(value):
+    """upstream's cpu_offload_args: nothing for 'upstream default', else the matching flag."""
+    return [] if value is None else ['--cpu-offload' if value else '--no-cpu-offload']
+
+
+def liteca_command(args, manifest, out, python=None):
+    """The command that runs upstream's generate() with LiteCa, in place of `infer`'s own subprocess: the same
+    interpreter and the same upstream arguments, plus the LiteCa ones."""
+    command = [python or sys.executable, '-B', str(Path(__file__).resolve().parent / 'liteca_generate.py'),
+               '--manifest', str(manifest), '--output-root', str(out), '--steps', str(args.steps),
+               '--seed', str(args.seed), *cpu_offload_flags(args.cpu_offload),
+               '--liteca', args.liteca, '--liteca-cache', args.liteca_cache]
+    if args.liteca_anchor_steps:
+        command += ['--liteca-anchor-steps', args.liteca_anchor_steps]
+    return command
+
+
+def liteca_report(output, receipt, preset):
+    """liteca.json, only if it belongs to the video in result.json (upstream releases its lock before the report is
+    written, so an interrupted rerun could leave an old report beside a new video)."""
+    report = output / 'liteca.json'
+    try:
+        data = read_json(report) if report.is_file() else None
+    except ValueError:
+        data = None
+    wanted = (receipt.get('outputs') or {}).get('generated.mp4')
+    if isinstance(data, dict) and wanted and data.get('video_sha256') == wanted:
+        data['report'] = str(report)
+        return data
+    print('[LiteCa] warning: no LiteCa report matches this video, so none is attached.', flush=True)
+    return dict(settings=dict(preset=preset), report_missing=True)
+
+
 def cmd_generate(args):
+    if args.liteca == 'off' and (args.liteca_cache != 'gpu' or args.liteca_anchor_steps):
+        raise WorkerError('--liteca-cache and --liteca-anchor-steps need --liteca paper.')
+    if args.liteca_anchor_steps:
+        shared.parse_anchor_steps(args.liteca_anchor_steps)  # a bad list stops here, before any model loads
     import fcntl
     check_profile(args.profile)
     root = setup_upstream()
@@ -361,15 +399,22 @@ def cmd_generate(args):
     with job_lock(data_root.parent, shared_lock=True, name=data_root.name + '.lock',
                   message='Waiting for a preparation of this clip to finish...'):
         with preparation_lock(manifest.parent, fcntl.LOCK_SH):
-            infer(manifest, out, steps=args.steps, seed=args.seed, cpu_offload=args.cpu_offload)
+            if args.liteca == 'off':
+                infer(manifest, out, steps=args.steps, seed=args.seed, cpu_offload=args.cpu_offload)
+            else:
+                # Same locks, same process group and environment as `infer`'s subprocess.
+                subprocess.run(liteca_command(args, manifest, out), check=True)
     output = out / shared.CLIP_NAME
     receipt = read(output / 'result.json')
     if not receipt.get('complete'):
         raise RuntimeError('Generation did not complete.')
-    return dict(command='generate', profile=args.profile, output=str(output), video=str(output / 'generated.mp4'),
-                result=str(output / 'result.json'), latents=str(output / 'generated.safetensors'),
-                fps=receipt['fps'], frames=receipt['frames'], seconds=receipt.get('seconds'),
-                peak_gpu_bytes=receipt.get('peak_gpu_bytes'), steps=args.steps, seed=args.seed)
+    result = dict(command='generate', profile=args.profile, output=str(output), video=str(output / 'generated.mp4'),
+                  result=str(output / 'result.json'), latents=str(output / 'generated.safetensors'),
+                  fps=receipt['fps'], frames=receipt['frames'], seconds=receipt.get('seconds'),
+                  peak_gpu_bytes=receipt.get('peak_gpu_bytes'), steps=args.steps, seed=args.seed)
+    if args.liteca != 'off':
+        result['liteca'] = liteca_report(output, receipt, args.liteca)
+    return result
 
 
 # ---------------------------------------------------------------- command line
@@ -401,6 +446,14 @@ def build_parser():
     g.add_argument('--seed', type=int, default=42)
     g.add_argument('--profile', required=True, choices=shared.PROFILES)
     offload(g)
+    g.add_argument('--liteca', choices=('off',) + shared.LITECA_PRESETS, default='off',
+                   help='LiteCa feature caching: skips most block-stack runs (new, not yet tested on a GPU).')
+    g.add_argument('--liteca-cache', choices=shared.LITECA_CACHES, default='gpu',
+                   help='Where the LiteCa history lives.')
+    g.add_argument('--liteca-anchor-steps', default=None,
+                   help="Testing and tuning only: 'all' or an explicit comma list such as 0,1,2,5,8 "
+                        "instead of the preset's schedule. Give each list its own --out folder: only the node "
+                        "derives folder names, and a second run in the same folder overwrites the first.")
     return parser
 
 

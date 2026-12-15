@@ -502,7 +502,8 @@ def test_generate_node_passes_blocks_to_swap_and_names_output_by_offload(pack, m
 
 def _widget_count(cls):
     count = 0
-    for name, spec in cls.INPUT_TYPES()['required'].items():
+    types = cls.INPUT_TYPES()
+    for name, spec in [*types['required'].items(), *types.get('optional', {}).items()]:
         kind = spec[0]
         if isinstance(kind, list) or kind in ('INT', 'FLOAT', 'STRING', 'BOOLEAN'):
             count += 1
@@ -751,3 +752,166 @@ def test_run_process_does_not_wait_for_a_pipe_held_open_by_a_descendant(client, 
     code, lines = client.run_process([sys.executable, str(script)], os.environ.copy(), tmp_path, **kwargs)
     assert code == 0 and lines == ['worker done']
     assert time.monotonic() - start < 20
+
+
+# ---- LiteCa (feature caching in generate) -----------------------------------------------------------------
+
+ROOT = '/x/job/data_p1_s0_f56_quantized_tabcdef012345'
+
+
+def test_output_name_liteca_off_is_unchanged_and_on_differs(shared):
+    plain = shared.output_name(ROOT, 50, 42, True)
+    assert plain == 'out_data_p1_s0_f56_quantized_tabcdef012345_s50_seed42_off1'
+    assert shared.output_name(ROOT, 50, 42, True, 'off') == plain
+    assert shared.output_name(ROOT, 50, 42, True, 'off', 'cpu') == plain      # the cache setting means nothing when off
+    on_gpu = shared.output_name(ROOT, 50, 42, True, 'paper', 'gpu')
+    on_cpu = shared.output_name(ROOT, 50, 42, True, 'paper', 'cpu')
+    assert on_gpu == plain + '_lcpaper-gpu' and on_cpu == plain + '_lcpaper-cpu'
+    explicit = shared.output_name(ROOT, 50, 42, True, 'paper', 'gpu', (0, 1, 2, 5, 8))
+    assert explicit.startswith(on_gpu + '-a') and explicit != on_gpu
+    assert explicit != shared.output_name(ROOT, 50, 42, True, 'paper', 'gpu', (0, 1, 2, 6, 9))
+    assert shared.output_name(ROOT, 50, 42, True, 'paper', 'gpu', '0,1,2,5,8') == explicit
+    assert shared.output_name(ROOT, 50, 42, True, 'paper', 'gpu', 'all') != explicit
+    with pytest.raises(ValueError):
+        shared.output_name(ROOT, 50, 42, True, 'nope')
+    with pytest.raises(ValueError):
+        shared.output_name(ROOT, 50, 42, True, 'paper', 'tpu')
+
+
+def test_parse_anchor_steps(shared):
+    assert shared.parse_anchor_steps(None) is None and shared.parse_anchor_steps('') is None
+    assert shared.parse_anchor_steps('all') == 'all' and shared.parse_anchor_steps(' ALL ') == 'all'
+    assert shared.parse_anchor_steps('0,1,2,5,8') == (0, 1, 2, 5, 8)
+    for bad in ('1,2', '0,0,1', '0,3,2', 'a,b', ',', '0,x'):
+        with pytest.raises(ValueError):
+            shared.parse_anchor_steps(bad)
+
+
+def test_generate_parser_liteca_defaults_and_choices(worker_run):
+    parse = worker_run.build_parser().parse_args
+    base = ['generate', '--manifest', 'm', '--data-root', 'd', '--out', 'o', '--profile', 'bf16']
+    args = parse(base)
+    assert (args.liteca, args.liteca_cache, args.liteca_anchor_steps) == ('off', 'gpu', None)
+    args = parse(base + ['--liteca', 'paper', '--liteca-cache', 'cpu', '--liteca-anchor-steps', '0,1,2'])
+    assert (args.liteca, args.liteca_cache, args.liteca_anchor_steps) == ('paper', 'cpu', '0,1,2')
+    with pytest.raises(SystemExit):
+        parse(base + ['--liteca', 'bogus'])
+    with pytest.raises(SystemExit):
+        parse(base + ['--liteca', 'paper', '--liteca-cache', 'tpu'])
+
+
+def test_liteca_command_keeps_the_upstream_launch(worker_run):
+    parse = worker_run.build_parser().parse_args
+    base = ['generate', '--manifest', 'm', '--data-root', 'd', '--out', 'o', '--profile', 'bf16', '--steps', '30',
+            '--seed', '7']
+    args = parse(base + ['--liteca', 'paper', '--no-cpu-offload'])
+    command = worker_run.liteca_command(args, '/m.json', '/out', python='/venv/bin/python')
+    assert command[:3] == ['/venv/bin/python', '-B', str(PACK / 'worker' / 'liteca_generate.py')]
+    tail = command[3:]
+    assert tail == ['--manifest', '/m.json', '--output-root', '/out', '--steps', '30', '--seed', '7',
+                    '--no-cpu-offload', '--liteca', 'paper', '--liteca-cache', 'gpu']
+    args = parse(base + ['--liteca', 'paper', '--cpu-offload', '--liteca-cache', 'cpu',
+                         '--liteca-anchor-steps', 'all'])
+    tail = worker_run.liteca_command(args, '/m.json', '/out', python='p')[3:]
+    assert '--cpu-offload' in tail and tail[-2:] == ['--liteca-anchor-steps', 'all']
+    args = parse(base + ['--liteca', 'paper'])           # upstream default offload: no flag at all
+    assert not {'--cpu-offload', '--no-cpu-offload'} & set(worker_run.liteca_command(args, 'm', 'o', 'p'))
+
+
+def test_worker_rejects_liteca_settings_without_liteca(worker_run, tmp_path):
+    parse = worker_run.build_parser().parse_args
+    base = ['generate', '--manifest', 'm', '--data-root', str(tmp_path), '--out', str(tmp_path / 'o'),
+            '--profile', 'bf16']
+    for extra in (['--liteca-cache', 'cpu'], ['--liteca-anchor-steps', '0,1']):
+        with pytest.raises(worker_run.WorkerError, match='--liteca'):
+            worker_run.cmd_generate(parse(base + extra))
+
+
+def test_generate_node_liteca_inputs_are_optional_with_safe_defaults(pack):
+    cls = pack.NODE_CLASS_MAPPINGS['RulZExo2EgoGenerate']
+    types = cls.INPUT_TYPES()
+    # ComfyUI rejects an API prompt that lacks a required input, so the new ones must be optional
+    assert list(types['required']) == ['prepared', 'steps', 'seed', 'cpu_offload', 'blocks_to_swap',
+                                       'free_comfy_vram', 'skip_ram_check']
+    assert list(types['optional']) == ['liteca', 'liteca_cache']
+    required = types['optional']
+    assert required['liteca'][0] == ['off', 'paper preset'] and required['liteca'][1]['default'] == 'off'
+    assert required['liteca_cache'][0] == ['gpu', 'cpu'] and required['liteca_cache'][1]['default'] == 'gpu'
+    for name in ('liteca', 'liteca_cache'):
+        assert required[name][1]['tooltip']
+    tip = required['liteca'][1]['tooltip']
+    assert 'not yet tested on a GPU' in tip and '8 steps or fewer' in tip and 'fine detail' in tip
+
+
+def _run_generate_node(pack, monkeypatch, *call_args, **call_kwargs):
+    import types
+    nodes = sys.modules['exo2ego_pack.nodes']
+    calls = []
+
+    def fake_run_worker(command, args, **kw):
+        calls.append((command, args, kw))
+        return {'video': '/x/generated.mp4', 'fps': 24.0}
+
+    monkeypatch.setattr(nodes.worker_client, 'run_worker', fake_run_worker)
+    monkeypatch.setattr(nodes.media, 'decode_video', lambda p: 'frames')
+    latest = types.ModuleType('comfy_api.latest')
+    latest.InputImpl = types.SimpleNamespace(VideoFromFile=lambda p: ('video', p))
+    monkeypatch.setitem(sys.modules, 'comfy_api', types.ModuleType('comfy_api'))
+    monkeypatch.setitem(sys.modules, 'comfy_api.latest', latest)
+    prepared = {'profile': 'quantized', 'job': '/jobs/abc', 'data_root': '/jobs/abc/data_p1_s0_f22_quantized_tabcdef012345',
+                'manifest': '/m.json'}
+    node = pack.NODE_CLASS_MAPPINGS['RulZExo2EgoGenerate']()
+    node.run(prepared, *call_args, **call_kwargs)
+    return calls[0][1]
+
+
+def test_generate_node_liteca_off_command_line_is_unchanged(pack, monkeypatch):
+    expected = ['--manifest', '/m.json', '--data-root', '/jobs/abc/data_p1_s0_f22_quantized_tabcdef012345', '--out',
+                '/jobs/abc/out_data_p1_s0_f22_quantized_tabcdef012345_s50_seed42_off1', '--steps', '50', '--seed',
+                '42', '--profile', 'quantized', '--cpu-offload']
+    from pathlib import PurePath
+    got = _run_generate_node(pack, monkeypatch, 50, 42, True, 0)
+    got[got.index('--out') + 1] = PurePath(got[got.index('--out') + 1]).as_posix()
+    assert got == expected
+    for kwargs in ({}, {'liteca': 'off', 'liteca_cache': 'cpu'}):
+        again = _run_generate_node(pack, monkeypatch, 50, 42, True, 0, **kwargs)
+        again[again.index('--out') + 1] = PurePath(again[again.index('--out') + 1]).as_posix()
+        assert again == expected
+
+
+def test_generate_node_liteca_on_adds_arguments_and_a_new_folder_name(pack, monkeypatch):
+    off = _run_generate_node(pack, monkeypatch, 50, 42, True, 0)
+    gpu = _run_generate_node(pack, monkeypatch, 50, 42, True, 0, liteca='paper preset', liteca_cache='gpu')
+    cpu = _run_generate_node(pack, monkeypatch, 50, 42, True, 0, liteca='paper preset', liteca_cache='cpu')
+    out = lambda a: a[a.index('--out') + 1].replace('\\', '/')
+    assert gpu[-4:] == ['--liteca', 'paper', '--liteca-cache', 'gpu'] and cpu[-4:] == ['--liteca', 'paper',
+                                                                                         '--liteca-cache', 'cpu']
+    assert out(gpu).endswith('_off1_lcpaper-gpu') and out(cpu).endswith('_off1_lcpaper-cpu')
+    assert len({out(off), out(gpu), out(cpu)}) == 3
+    assert gpu[:-4] == off[:off.index('--out') + 1] + [gpu[gpu.index('--out') + 1]] + off[off.index('--out') + 2:]
+    with pytest.raises(ValueError):
+        _run_generate_node(pack, monkeypatch, 50, 42, True, 0, liteca='nope')
+
+
+def test_liteca_core_is_a_verbatim_licensed_copy():
+    core = PACK / 'worker' / 'liteca_core'
+    assert (core / 'LICENSE').read_text(encoding='utf-8').lstrip().startswith('Apache License')
+    notice = (core / 'NOTICE').read_text(encoding='utf-8')
+    assert 'LiteCa' in notice and 'Apache License' in notice
+    assert sorted(p.name for p in core.glob('*.py'))
+
+
+def test_liteca_report_is_attached_only_when_it_matches_the_video(worker_run, tmp_path, capsys):
+    out = tmp_path / 'clip'
+    out.mkdir()
+    receipt = {'outputs': {'generated.mp4': 'abc'}}
+    assert worker_run.liteca_report(out, receipt, 'paper') == {'settings': {'preset': 'paper'}, 'report_missing': True}
+    (out / 'liteca.json').write_text(json.dumps({'video_sha256': 'old', 'anchors': [0]}), encoding='utf-8')
+    assert worker_run.liteca_report(out, receipt, 'paper')['report_missing'] is True
+    assert 'warning' in capsys.readouterr().out
+    (out / 'liteca.json').write_text('not json', encoding='utf-8')
+    assert worker_run.liteca_report(out, receipt, 'paper')['report_missing'] is True
+    (out / 'liteca.json').write_text(json.dumps({'video_sha256': 'abc', 'anchors': [0]}), encoding='utf-8')
+    data = worker_run.liteca_report(out, receipt, 'paper')
+    assert data['anchors'] == [0] and data['report'] == str(out / 'liteca.json') and 'report_missing' not in data
+    assert worker_run.liteca_report(out, {}, 'paper')['report_missing'] is True
