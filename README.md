@@ -41,8 +41,8 @@ bash install.sh                       # --comfyui DIR and --home DIR are optiona
 applies `patches/profile.patch`, creates `~/casual_exo2ego/venv` with upstream's own install (torch 2.10.0 for
 CUDA 12.8, then `requirements.txt`), creates `ComfyUI/models/casual_exo2ego/`, links the quantized and bf16 H3
 files from `models/diffusion_models` and `models/text_encoders` when they are there (it never replaces a file), points
-upstream's `weights/` at the models folder, and prints which model files are still missing and where to get them.
-It does not use sudo.
+upstream's `weights/` at the models folder, and prints which model files are missing, incomplete or the wrong size,
+and where to get them. It compares file sizes, not checksums. It does not use sudo.
 
 To install somewhere else, pass `--home DIR` and start ComfyUI with `EXO2EGO_HOME=DIR`.
 

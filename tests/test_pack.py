@@ -915,3 +915,55 @@ def test_liteca_report_is_attached_only_when_it_matches_the_video(worker_run, tm
     data = worker_run.liteca_report(out, receipt, 'paper')
     assert data['anchors'] == [0] and data['report'] == str(out / 'liteca.json') and 'report_missing' not in data
     assert worker_run.liteca_report(out, {}, 'paper')['report_missing'] is True
+
+
+# ---------------------------------------------------------------- install.sh's model file check
+
+INT8 = 'h3/minimax_h3_ref2va_pruned_int8_convrot.safetensors'
+BF16 = 'h3/minimax_h3_ref2va_pruned_bf16.safetensors'
+
+
+def run_checklist(tmp_path, sizes, expected):
+    """Run the checklist embedded in install.sh on files of the given sizes; expected maps paths to sizes."""
+    script = (PACK / 'install.sh').read_text(encoding='utf-8').split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+    # The quantized files' sizes are in the script itself; use small ones here.
+    script = script.replace('20970379616', '1000').replace('15687142551', '1000')
+    assets = tmp_path / 'assets.json'
+    assets.write_text(json.dumps({'files': [{'path': 'weights/' + p, 'bytes': n} for p, n in expected.items()]}))
+    models = tmp_path / 'models'
+    for rel, size in sizes.items():
+        path = models / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'x' * size)
+    done = subprocess.run([sys.executable, '-', str(assets), str(models)], input=script, text=True,
+                          capture_output=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+QUANTIZED = {INT8: 1000, 'h3/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors': 1000}
+
+
+def test_checklist_accepts_files_of_the_expected_size(tmp_path):
+    out = run_checklist(tmp_path, {'body/sam3/sam3.pt': 500, **QUANTIZED}, {'body/sam3/sam3.pt': 500, BF16: 900})
+    assert 'All model files are in place and have the expected size.' in out
+    assert 'INCOMPLETE' not in out and 'MISSING' not in out and 'not needed' in out
+
+
+def test_checklist_names_a_cut_short_file_and_where_to_get_it(tmp_path):
+    out = run_checklist(tmp_path, {'body/sam3/sam3.pt': 499, **QUANTIZED}, {'body/sam3/sam3.pt': 500})
+    assert 'INCOMPLETE  body/sam3/sam3.pt: 499 bytes, expected 500 bytes' in out
+    assert 'https://huggingface.co/facebook/sam3' in out
+    assert os.path.realpath(tmp_path / 'models/body/sam3/sam3.pt') in out
+    assert '0 file(s) missing, 1 incomplete' in out and 'ok       body/sam3' not in out
+
+
+def test_checklist_checks_the_quantized_files_and_an_empty_file(tmp_path):
+    out = run_checklist(tmp_path, {**QUANTIZED, INT8: 0}, {BF16: 900})
+    assert 'INCOMPLETE  ' + INT8 in out and '0 file(s) missing, 1 incomplete' in out
+
+
+def test_checklist_reports_larger_and_missing_files(tmp_path):
+    out = run_checklist(tmp_path, {'pi3x/config.json': 45, **QUANTIZED}, {'pi3x/config.json': 44, 'ego_adapter.safetensors': 9})
+    assert 'WRONG SIZE  pi3x/config.json' in out and 'MISSING  ego_adapter.safetensors' in out
+    assert '1 file(s) missing, 1 incomplete or the wrong size.' in out

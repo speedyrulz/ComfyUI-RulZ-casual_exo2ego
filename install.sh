@@ -204,7 +204,11 @@ extra = [  # not in upstream's list: the quantized profile's files
 ]
 rows = [(a["path"][len("weights/"):], a.get("bytes", 0), None) for a in assets if a["path"].startswith("weights/")]
 rows += [(p, b, w) for p, b, w in extra]
-missing = 0
+def amounts(have, want):
+    gb = ["%.2f GB" % (n / 1e9) for n in (have, want)]
+    # Exact bytes for small files, and when both round to the same number of GB.
+    return gb if want >= 1e8 and gb[0] != gb[1] else ["{:,} bytes".format(n) for n in (have, want)]
+missing = bad = 0
 for rel, size, where in rows:
     path = os.path.join(models, rel)
     ok = os.path.isfile(path)
@@ -218,13 +222,24 @@ for rel, size, where in rows:
             ok, note = True, "not needed: the quantized profile uses the int8 file (bf16 profile only)"
         if rel == "h3/qwen3vl_32b_minimax_h3_bf16.safetensors" and os.path.isfile(os.path.join(models, "h3/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")):
             ok, note = True, "not needed: the quantized profile uses the nvfp4 file (bf16 profile only)"
+    elif size and os.path.getsize(path) != size:
+        # Cut short, or another version. The real path matters when the file in h3/ is a link.
+        have = os.path.getsize(path)
+        bad += 1
+        print("  %s  %s: %s, expected %s" % ("INCOMPLETE" if have < size else "WRONG SIZE", rel, *amounts(have, size)))
+        print("           Still downloading? Let it finish. If not, delete it and download it again: %s" % os.path.realpath(path))
+        print("           From: %s" % (gated.get(rel) or where or public.get(rel) or "upstream's weights/ folder"))
+        continue
     if not ok:
         missing += 1
         print("  MISSING  %-62s %6.1f GB  %s" % (rel, size / 1e9, note))
     else:
         print("  ok       %-62s %6.1f GB  %s" % (rel, size / 1e9, note))
 print("")
-print("%d file(s) missing." % missing if missing else "All model files are in place.")
+if missing or bad:
+    print("%d file(s) missing, %d incomplete or the wrong size." % (missing, bad))
+else:
+    print("All model files are in place and have the expected size.")
 PY
 
 say "Done. Worker home: $HOME_DIR"
