@@ -1,0 +1,49 @@
+# Creates the tag v<version> when a change to the VERSION file reaches the
+# default branch. Existing tags are never moved.
+#
+# Tags created with GITHUB_TOKEN do not trigger other workflows, so a
+# release workflow that runs on tag pushes will not start from here.
+name: Tag from VERSION
+
+on:
+  push:
+    branches: ["**"]
+    paths: [VERSION]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tag-from-version
+
+jobs:
+  tag:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f VERSION ]; then
+            echo "VERSION was removed; nothing to tag."
+            exit 0
+          fi
+          version="$(cat VERSION)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::VERSION must hold one version such as 1.4.0 or 1.4.0-rc.1"
+            exit 1
+          fi
+          tag="v$version"
+          existing="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)"
+          if [ -n "$existing" ]; then
+            if [ "$existing" = "$(git rev-parse HEAD)" ]; then
+              echo "$tag already points at this commit."
+              exit 0
+            fi
+            echo "::error::$tag already exists on another commit"
+            exit 1
+          fi
+          git push origin "HEAD:refs/tags/$tag"
+          echo "Created $tag" >> "$GITHUB_STEP_SUMMARY"
